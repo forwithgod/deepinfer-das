@@ -3,6 +3,7 @@ from typing import Any
 
 import tilelang
 import tilelang.language as T
+from tile_kernels.config import get_tilelang_target
 
 
 @dataclass(frozen=True)
@@ -197,7 +198,7 @@ def sample_select(
 
 @tilelang.jit(
     out_idx=None,
-    target="cuda",
+    target=get_tilelang_target(),
     pass_configs={
         tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
         tilelang.PassConfigKey.TL_DISABLE_TMA_LOWER: True,

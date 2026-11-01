@@ -323,6 +323,8 @@ class DeepseekForCausalLM(nn.Module):
     @staticmethod
     def _init_eplb(moes: list[DeepseekMoE], cfg: AttrDict) -> None:
         def expert_comm_weights(mlp: DeepseekMoE) -> list[torch.Tensor]:
+            if mlp.hcu_moe is not None:
+                return mlp.hcu_moe.comm_weights()
             weights = [mlp.gate_up_proj_weight, mlp.down_proj_weight]
             if weights[0].element_size() == 1:
                 weights += [w.sf.mT for w in weights]  # sf 存储时被 .mT 过，通信前转回

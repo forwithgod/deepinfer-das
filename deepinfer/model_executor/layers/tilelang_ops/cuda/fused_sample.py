@@ -5,11 +5,12 @@ import tilelang.language as T
 
 from ..common import DRAFT_PROB_PENALTY
 from .random_sampling import Config, accumulate, block_cumsum, block_cumsum_parts, sample_offset, sample_select
+from tile_kernels.config import get_tilelang_target
 
 
 @tilelang.jit(
     out_idx=None,
-    target="cuda",
+    target=get_tilelang_target(),
     pass_configs={
         tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
         tilelang.PassConfigKey.TL_DISABLE_TMA_LOWER: True,

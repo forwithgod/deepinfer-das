@@ -4,9 +4,12 @@ from typing import Any
 import pytest
 import torch
 
+from deepinfer import PLATFORM
 from deepinfer.model_executor.layers.tilelang_ops import ops
+from deepinfer.model_executor.layers.tilelang_ops.common import use_ref_on_hcu
 
 
+@use_ref_on_hcu
 def convert_kv_index(
     topk_idxs: torch.Tensor,
     block_size: int,
@@ -44,11 +47,16 @@ def convert_kv_index_ref(
     block_tables: torch.Tensor,
 ) -> torch.Tensor:
     b, s, k = topk_idxs.shape
-    logical_block = torch.div(topk_idxs, block_size, rounding_mode="floor")
+    # Masked positions may hold -1 or stale indices; clamp them to a real block before the gather.
+    logical_block = torch.div(topk_idxs, block_size, rounding_mode="floor").clamp(0, block_tables.shape[1] - 1)
     physical_block = block_tables.gather(1, logical_block.reshape(b, s * k).long()).reshape_as(topk_idxs)
     physical_idx = physical_block * block_size + topk_idxs % block_size
     valid = torch.arange(k, device=topk_idxs.device).view(1, 1, k) < context_lens.unsqueeze(-1)
-    return torch.where(valid, physical_idx, -1).to(torch.int32)
+    result = torch.where(valid, physical_idx, -1).to(torch.int32)
+    if PLATFORM.is_hcu:
+        # The kernel converts in place; keep that contract when this reference stands in for it.
+        topk_idxs.copy_(result)
+    return result
 
 
 def _make_convert_kv_index_inputs(

@@ -8,13 +8,14 @@ import torch
 
 from deepinfer import PLATFORM
 from deepinfer.model_executor.layers.tilelang_ops import ops
-from deepinfer.model_executor.layers.tilelang_ops.common import DRAFT_PROB_PENALTY
+from deepinfer.model_executor.layers.tilelang_ops.common import DRAFT_PROB_PENALTY, use_ref_on_hcu
 from deepinfer.model_executor.layers.tilelang_ops.random_sampling import _hash_to_uniform, i64, random_sampling, random_sampling_ref
 from deepinfer.model_executor.sampling_inputs import LogitsTransformInputs, SamplingKernelInputs
 
 _MTP_SEED_OFFSET = 1000000007
 
 
+@use_ref_on_hcu
 def fused_sample(
     logits: torch.Tensor,
     sampling_inputs: LogitsTransformInputs | SamplingKernelInputs,

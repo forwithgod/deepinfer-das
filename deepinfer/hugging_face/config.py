@@ -251,17 +251,25 @@ def load_hf_model_config(path: str | Path) -> AttrDict:
     _assert_supported(hf)
 
     quant = hf["quantization_config"]
-    for key, expected in {
-        "quant_method": "fp8",
-        "expert_dtype": "fp4",
-        "activation_scheme": "dynamic",
-        "weight_block_size": [32, 32],
-        "scale_fmt": "ue8m0",
-    }.items():
-        if quant[key] != expected:
-            raise ValueError(f"Unsupported HF {key}: {quant[key]!r}; expected {expected!r}")
+    # Per-channel FP8 (E4M3 weights with one FP32 `weight_scale_inv` per output row, dynamic per-token activations) is the
+    # recipe for hardware without MXFP8/MXFP4; experts are FP8 too.
+    channel_fp8 = bool(quant.get("is_per_channel", False))
+    expected_quant = (
+        {"quant_method": "fp8", "activation_scheme": "dynamic", "is_per_channel": True}
+        if channel_fp8
+        else {
+            "quant_method": "fp8",
+            "expert_dtype": "fp4",
+            "activation_scheme": "dynamic",
+            "weight_block_size": [32, 32],
+            "scale_fmt": "ue8m0",
+        }
+    )
+    for key, expected in expected_quant.items():
+        if quant.get(key) != expected:
+            raise ValueError(f"Unsupported HF {key}: {quant.get(key)!r}; expected {expected!r}")
     fp8 = quant["quant_method"] == "fp8"
-    mxfp4 = quant["expert_dtype"] == "fp4"
+    mxfp4 = not channel_fp8 and quant["expert_dtype"] == "fp4"
 
     n_layer = text["num_hidden_layers"]
     nextn = text.get("num_nextn_predict_layers", 0)
@@ -299,11 +307,12 @@ def load_hf_model_config(path: str | Path) -> AttrDict:
         n_prefill_layer=_n_prefill_layer(text),
         num_nextn_predict_layers=nextn,
         mxfp4=mxfp4,
-        # Sparse KV precision is independent of expert weight precision; default to FP4.
-        use_fp4_sparse_kv=text.get("use_fp4_sparse_kv", True),
+        # Sparse KV precision is independent of expert weight precision; default to FP4 unless the recipe has no FP4.
+        use_fp4_sparse_kv=text.get("use_fp4_sparse_kv", not channel_fp8),
         fp8_attn=fp8,
         fp8_mlp=fp8,
-        mxfp8=fp8,
+        mxfp8=fp8 and not channel_fp8,
+        channel_fp8=channel_fp8,
         moe=_build_moe(text),
         dflash_cfg=_build_dflash_cfg(hf),
         engram=_build_engram(hf, hf_path.parent),

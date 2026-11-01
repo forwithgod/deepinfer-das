@@ -23,8 +23,10 @@ from deepinfer.model_executor.layers.tilelang_ops.cache_common import (
     split_kv_cache,
 )
 from deepinfer.model_executor.layers.tilelang_ops.store_kv_cache import store_kv_cache_ref
+from deepinfer.model_executor.layers.tilelang_ops.common import use_ref_on_hcu
 
 
+@use_ref_on_hcu
 def load_paged_kv_cache(
     kv_cache: torch.Tensor,
     load_segments: torch.Tensor,

@@ -18,6 +18,7 @@ from deepinfer.model_executor.layers.tilelang_ops.cache_common import (
     resolve_kv_cache_layout,
     split_kv_cache,
 )
+from deepinfer.model_executor.layers.tilelang_ops.common import use_ref_on_hcu
 
 
 def _flatten_kv(kv: torch.Tensor, n: int, layout: KVCacheFormat) -> torch.Tensor:
@@ -30,6 +31,7 @@ def _flatten_kv(kv: torch.Tensor, n: int, layout: KVCacheFormat) -> torch.Tensor
     return kv
 
 
+@use_ref_on_hcu
 def store_kv_cache(
     kv: torch.Tensor,
     kv_cache: torch.Tensor,

@@ -301,6 +301,10 @@ def _load_expert_params(
             continue
         if ids is None:
             raise RuntimeError(f"HF expert parameter has no local expert layout: {model_name}")
+        if getattr(param, "channel_fp8", False):
+            experts_loaded += _load_channel_fp8_experts(model_name, param, ids, per_expert, hf_dir, index)
+            params_loaded += 1
+            continue
         assert param.dim() == 3 and param.dtype == torch.int8, f"{model_name}: expected native FP4 3D int8, got {param.shape} {param.dtype}"
         assert param.sf.dtype in (torch.int16, torch.int32), f"{model_name}: unsupported packed scale dtype {param.sf.dtype}"
         assert param.shape[0] == len(ids), f"{model_name}: local expert count {param.shape[0]} does not match the derived {len(ids)}"
@@ -326,6 +330,30 @@ def _load_expert_params(
         params_loaded += 1
 
     return {"expert_params": params_loaded, "experts": experts_loaded, "expert_skipped": skipped}
+
+
+def _load_channel_fp8_experts(
+    model_name: str,
+    param: torch.nn.Parameter,
+    ids: tuple[int, ...],
+    per_expert: tuple[tuple[str, ...], ...],
+    hf_dir: Path,
+    index: dict[str, str],
+) -> int:
+    """Per-channel FP8 experts: E4M3 `(n_local, h_out, h_in)` weights and FP32 `(n_local, h_out)` scales, copied as stored."""
+    assert param.dim() == 3 and param.dtype == torch.float8_e4m3fn, f"{model_name}: expected FP8 3D, got {param.shape} {param.dtype}"
+    assert param.sf.shape == param.shape[:2] and param.sf.dtype == torch.float32, f"{model_name}: unexpected sf {param.sf.shape}"
+    assert param.shape[0] == len(ids), f"{model_name}: local expert count {param.shape[0]} does not match the derived {len(ids)}"
+    with _TensorReader(hf_dir, index) as reader:
+        for local, expert in enumerate(ids):
+            names = per_expert[expert]
+            weight = reader.read_concat(names, param.device)
+            scale = reader.read_concat((scale_name(name) for name in names), param.device)
+            assert tuple(weight.shape) == tuple(param.data[local].shape), f"{model_name}[{local}]: HF weight {tuple(weight.shape)}"
+            assert scale.dtype == torch.float32 and scale.numel() == param.shape[1], f"{model_name}[{local}]: HF scale {scale.shape}"
+            param.data[local].copy_(weight)
+            param.sf[local].copy_(scale.view(-1))
+    return len(ids)
 
 
 def _load_engram_tables(
@@ -415,7 +443,12 @@ def load_covered_params(
             if tuple(weight.shape) != tuple(param.data.shape):
                 raise ValueError(f"{model_name}: HF shape {tuple(weight.shape)} != model shape {tuple(param.data.shape)}")
             param.data.copy_(weight)
-            if param.data.element_size() == 1:
+            if param.data.element_size() == 1 and getattr(param, "channel_fp8", False):
+                sf = reader.read_concat((scale_name(name) for name in names), param.device)
+                assert sf.dtype == torch.float32 and sf.shape == (param.shape[0], 1), f"{model_name}: HF scale {sf.dtype} {tuple(sf.shape)}"
+                param.sf = sf.contiguous()
+                del sf
+            elif param.data.element_size() == 1:
                 sf = reader.read_concat((scale_name(name) for name in names), param.device)
                 param.sf = _ue8m0_to_fp32(sf).contiguous()
                 fp8_params.append(param)

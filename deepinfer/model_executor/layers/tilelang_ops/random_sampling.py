@@ -6,8 +6,10 @@ import torch
 
 from deepinfer import PLATFORM
 from deepinfer.model_executor.layers.tilelang_ops import ops
+from deepinfer.model_executor.layers.tilelang_ops.common import use_ref_on_hcu
 
 
+@use_ref_on_hcu
 def random_sampling(
     probs: torch.Tensor,
     seq_seeds: torch.Tensor,

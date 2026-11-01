@@ -5,6 +5,7 @@ import pytest
 import torch
 
 from deepinfer.model_executor.layers.tilelang_ops import ops
+from deepinfer.model_executor.layers.tilelang_ops.common import use_ref_on_hcu
 
 
 def _flat_dense_int8(t: torch.Tensor) -> torch.Tensor:
@@ -21,6 +22,7 @@ def _flat_dense_int8(t: torch.Tensor) -> torch.Tensor:
     return t if t.dtype == torch.int8 else t.view(torch.int8)
 
 
+@use_ref_on_hcu
 def gather(
     x: torch.Tensor,
     index: torch.Tensor,
@@ -79,6 +81,21 @@ _GATHER_BRANCH_PARAMS = [
 @pytest.mark.parametrize("n,d,m", _GATHER_BRANCH_PARAMS)
 @pytest.mark.parametrize("has_oob", [False, True])
 @pytest.mark.parametrize("strided_x", [False, True])
+def gather_ref(
+    x: torch.Tensor,
+    index: torch.Tensor,
+    out: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """PyTorch reference for :func:`gather`."""
+    valid = (index >= 0) & (index < x.shape[0])
+    rows = x[index.clamp(0, max(x.shape[0] - 1, 0)).long()] if x.shape[0] else x.new_zeros((index.shape[0], *x.shape[1:]))
+    rows = torch.where(valid.view(-1, *([1] * (x.ndim - 1))), rows, torch.zeros((), dtype=rows.dtype, device=rows.device))
+    if out is None:
+        return rows
+    out.copy_(rows)
+    return out
+
+
 def test_gather(n: int, d: int, m: int, has_oob: bool, strided_x: bool) -> None:
     torch.set_default_device("cuda")
     x = torch.randn(n, d)

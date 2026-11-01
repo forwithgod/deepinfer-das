@@ -127,7 +127,8 @@ def forbid_cuda_sync() -> AbstractContextManager[None]:
     DEEPINFER_DISABLE_SYNC_GUARD=1 时整体关闭（debug 用，如在 forward 里加会触发同步的打印/dump）；
     关闭时返回一个 no-op 的 @contextmanager 守卫，仍可作装饰器使用（不能用 nullcontext，其结果不可调用）。
     """
-    if envs.DEEPINFER_DISABLE_SYNC_GUARD:
+    # The HCU port runs eagerly and syncs on purpose (DeepEP dispatch layouts, reference-kernel fallbacks).
+    if envs.DEEPINFER_DISABLE_SYNC_GUARD or envs.DEEPINFER_ACCELERATOR == "hcu":
         return _noop_guard()
     return _sync_debug_arbiter.scope("forbid")
 

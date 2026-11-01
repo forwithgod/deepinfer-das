@@ -6,11 +6,12 @@ import tilelang.language as T
 
 from ..common import FLOAT8E4M3_MAX, FP8_AMAX_MARGIN, align, ceil_div, is_power_of_two
 from .quant import ue8m0_exp_scale
+from tile_kernels.config import get_tilelang_target
 
 
 @tilelang.jit(
     out_idx=None,
-    target="cuda",
+    target=get_tilelang_target(),
     pass_configs={
         tilelang.PassConfigKey.TL_DISABLE_DATA_RACE_CHECK: True,
     },

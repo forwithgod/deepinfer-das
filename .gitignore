@@ -95,3 +95,7 @@ dmypy.json
 # symlinks (already covered by *.so above) and is ignored explicitly so that non-.so files
 # cannot slip in later
 /deepinfer/_so/
+
+# hipify output of the HCU extension build
+/csrc/hip_utils.cpp
+/csrc/**/*_hip.cpp

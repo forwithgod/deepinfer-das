@@ -51,3 +51,33 @@ def customized_finfo_amax(exp_bits: int, man_bits: int) -> tuple[float, int, int
 # sample
 DRAFT_POS_HASH_MUL = 10000019
 DRAFT_PROB_PENALTY = 5e-5  # 防止 reject sampling 采不出东西
+
+
+def use_ref_on_hcu(fn):
+    """Run ``<fn>_ref`` (the PyTorch reference next to it, same signature) instead of the TileLang kernel on HCU.
+
+    For kernels the HCU TileLang backend cannot compile yet; correctness first, each can move to a native kernel later.
+    """
+    import functools
+    import sys
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        from deepinfer import PLATFORM
+
+        if PLATFORM.is_hcu:
+            return getattr(sys.modules[fn.__module__], f"{fn.__name__}_ref")(*args, **kwargs)
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
+def hcu_pass_configs(pass_configs: dict) -> dict:
+    """The HCU code generator emits at most 4-lane vector index expressions; disable vectorization there."""
+    import tilelang
+    import torch
+
+    if torch.version.hip is None:
+        return pass_configs
+    return {**pass_configs, tilelang.PassConfigKey.TIR_DISABLE_VECTORIZE: True}
+

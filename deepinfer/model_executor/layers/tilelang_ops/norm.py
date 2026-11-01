@@ -109,6 +109,10 @@ def norm(
         最外层再包 (out, residual_out)，residual_out 为 x + residual 的结果，
         与 x 同 shape/dtype。sf 的 shape/dtype 随布局开关变化，见 _alloc_fp8_sf。
     """
+    if PLATFORM.is_hcu:
+        assert fmt == "" and extra_sf_layout is None and extra_sf_out is None, "HCU norms stay BF16; linears quantize per token"
+        return _norm_hcu(x, weight, residual, eps, out, return_bf16, out_scale)
+
     # ---- 参数一致性 ----
     # Notes: fmt == "" and num_per_channels == 0 is equivalent, content of fmt is not used.
     do_fp8_cast = fmt != ""
@@ -250,6 +254,27 @@ def norm(
     if residual is not None:
         result = (result, residual_out.view(*x_shape_og))
     return result
+
+
+def _norm_hcu(
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    residual: torch.Tensor | None,
+    eps: float,
+    out: torch.Tensor | None,
+    return_bf16: bool,
+    out_scale: float,
+) -> Any:
+    """The kernel's BF16 forms in PyTorch: y = x * rsqrt(E[x^2] + eps) * (weight * out_scale), statistics in FP32."""
+    summed = x if residual is None else x + residual
+    x32 = summed.to(torch.float32)
+    rstd = torch.rsqrt(x32.pow(2).mean(dim=-1, keepdim=True) + eps)
+    y = (x32 * rstd * (weight.to(torch.float32) * out_scale)).to(x.dtype)
+    if out is not None:
+        out.copy_(y)
+        y = out
+    result = (y, y) if return_bf16 else y
+    return result if residual is None else (result, summed)
 
 
 def norm_ref(

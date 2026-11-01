@@ -3,15 +3,17 @@ from typing import Any
 
 import tilelang
 import tilelang.language as T
+from tile_kernels.config import get_tilelang_target
+from deepinfer.model_executor.layers.tilelang_ops.common import hcu_pass_configs
 
 
 @tilelang.jit(
     out_idx=None,
-    target="cuda",
-    pass_configs={
+    target=get_tilelang_target(),
+    pass_configs=hcu_pass_configs({
         tilelang.PassConfigKey.TL_DISABLE_TMA_LOWER: True,
         tilelang.PassConfigKey.TL_DISABLE_DATA_RACE_CHECK: True,
-    },
+    }),
 )
 def select_state_slice_tl(
     block_size_kvstore: int,
@@ -71,11 +73,11 @@ def select_state_slice_tl(
 
 @tilelang.jit(
     out_idx=None,
-    target="cuda",
-    pass_configs={
+    target=get_tilelang_target(),
+    pass_configs=hcu_pass_configs({
         tilelang.PassConfigKey.TL_DISABLE_TMA_LOWER: True,
         tilelang.PassConfigKey.TL_DISABLE_DATA_RACE_CHECK: True,
-    },
+    }),
 )
 def load_state_to_cache_tl(
     block_size_kvstore: int,

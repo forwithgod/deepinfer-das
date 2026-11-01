@@ -9,9 +9,9 @@ from collections.abc import Iterable, MutableMapping
 from pathlib import Path
 from typing import Literal
 
-from deep_cluster.hardware import ascend, nvidia
+from deep_cluster.hardware import ascend, hcu, nvidia
 
-AcceleratorKind = Literal["cpu", "nvidia", "ascend"]
+AcceleratorKind = Literal["cpu", "nvidia", "ascend", "hcu"]
 
 
 @functools.cache
@@ -20,6 +20,8 @@ def accelerator_kind(*, _root: Path = Path("/")) -> AcceleratorKind:
         return "ascend"
     if nvidia.is_available(_root=_root):
         return "nvidia"
+    if hcu.is_available(_root=_root):
+        return "hcu"
     return "cpu"
 
 
@@ -30,6 +32,8 @@ def physical_device_count(*, _root: Path = Path("/")) -> int:
         return ascend.physical_device_count(_root=_root)
     if kind == "nvidia":
         return nvidia.physical_device_count(_root=_root)
+    if kind == "hcu":
+        return hcu.physical_device_count(_root=_root)
     return 0
 
 
@@ -38,7 +42,8 @@ def visible_device_env_name(*, _root: Path = Path("/")) -> str | None:
     kind = accelerator_kind(_root=_root)
     if kind == "ascend":
         return "ASCEND_RT_VISIBLE_DEVICES"
-    if kind == "nvidia":
+    if kind in ("nvidia", "hcu"):
+        # HIP honors CUDA_VISIBLE_DEVICES as well, and DeepInfer code sets it directly.
         return "CUDA_VISIBLE_DEVICES"
     return None
 
@@ -133,6 +138,8 @@ def device_numa_node(index: int, *, _root: Path = Path("/")) -> int:
         return ascend.device_numa_node(index, _root=_root)
     if kind == "nvidia":
         return nvidia.device_numa_node(index, _root=_root)
+    if kind == "hcu":
+        return hcu.device_numa_node(index, _root=_root)
     raise IndexError(f"no cpu device at index {index}")
 
 
@@ -153,6 +160,9 @@ def get_bf16_tflops_limit() -> int:
         return 432
     if is_sm_major_10():
         return 2500 if platform.machine() in {"aarch64", "arm64"} else 2250
+    if accelerator_kind() == "hcu":
+        # Only feeds the MFU column of the stats logger; set the card's dense BF16 peak to get a meaningful ratio.
+        return int(os.environ.get("DEEPINFER_HCU_BF16_TFLOPS", "1000"))
     raise RuntimeError("unknown GPU type")
 
 

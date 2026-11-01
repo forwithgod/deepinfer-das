@@ -4,6 +4,7 @@ import tilelang.language as T
 from ..cache_common import KVCacheFormat
 from ..common import FLOAT4_E2M1_MAX, FLOAT8E4M3_MAX, FLOAT8E4M3_MIN_POSITIVE, FP8_AMAX_MARGIN
 from .quant import ue8m0_exp_scale
+from tile_kernels.config import get_tilelang_target
 
 
 @T.macro
@@ -18,7 +19,7 @@ def _amax_to_ue8m0_scales(blk: int, groups: int, amax: T.Buffer, scale_local: T.
 
 @tilelang.jit(
     out_idx=None,
-    target="cuda",
+    target=get_tilelang_target(),
     pass_configs={
         "tl.disable_tma_lower": True,
         "tl.disable_data_race_check": True,

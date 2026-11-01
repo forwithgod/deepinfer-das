@@ -2,11 +2,12 @@ from typing import Any
 
 import tilelang
 import tilelang.language as T
+from tile_kernels.config import get_tilelang_target
 
 
 @tilelang.jit(
     out_idx=None,
-    target="cuda",
+    target=get_tilelang_target(),
     pass_configs={
         "tl.disable_tma_lower": True,
         "tl.disable_data_race_check": True,  # NOTE: only available in new tilelang versions
@@ -68,7 +69,7 @@ def load_kv_index_tl(
 
 @tilelang.jit(
     out_idx=None,
-    target="cuda",
+    target=get_tilelang_target(),
     pass_configs={
         "tl.disable_tma_lower": True,
         "tl.disable_data_race_check": True,

@@ -6,7 +6,7 @@ import torch
 
 from deepinfer import PLATFORM
 from deepinfer.model_executor.layers.tilelang_ops import ops
-from deepinfer.model_executor.layers.tilelang_ops.common import DRAFT_POS_HASH_MUL
+from deepinfer.model_executor.layers.tilelang_ops.common import DRAFT_POS_HASH_MUL, use_ref_on_hcu
 from deepinfer.model_executor.sampling_inputs import LogitsTransformInputs, SamplingKernelInputs
 
 
@@ -162,6 +162,7 @@ def map_lookup(
     return out.squeeze(-1)
 
 
+@use_ref_on_hcu
 def remap_draft_topk(
     draft_topk_index: torch.Tensor,
     draft_topk_logprobs: torch.Tensor,

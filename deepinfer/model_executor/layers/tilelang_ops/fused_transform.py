@@ -29,6 +29,7 @@ from deepinfer.model_executor.layers.tilelang_ops.cache_common import (
 )
 from deepinfer.model_executor.layers.tilelang_ops.norm import norm
 from deepinfer.model_executor.layers.tilelang_ops.store_kv_cache import _guarded_store_cache, store_kv_cache_ref
+from deepinfer.model_executor.layers.tilelang_ops.common import use_ref_on_hcu
 
 _L2_CACHE_SIZE = 126 * 1024 * 1024
 
@@ -186,6 +187,7 @@ def _alloc_quant(
     return out, sf, sf_kernel
 
 
+@use_ref_on_hcu
 def fused_norm_rope_hadamard_cast_store_kvcache(
     x: torch.Tensor,
     norm_args: NormArgs | None = None,
