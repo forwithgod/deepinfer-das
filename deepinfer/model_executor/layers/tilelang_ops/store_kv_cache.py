@@ -18,7 +18,6 @@ from deepinfer.model_executor.layers.tilelang_ops.cache_common import (
     resolve_kv_cache_layout,
     split_kv_cache,
 )
-from deepinfer.model_executor.layers.tilelang_ops.common import use_ref_on_hcu
 
 
 def _flatten_kv(kv: torch.Tensor, n: int, layout: KVCacheFormat) -> torch.Tensor:
@@ -31,7 +30,6 @@ def _flatten_kv(kv: torch.Tensor, n: int, layout: KVCacheFormat) -> torch.Tensor
     return kv
 
 
-@use_ref_on_hcu
 def store_kv_cache(
     kv: torch.Tensor,
     kv_cache: torch.Tensor,
@@ -59,6 +57,15 @@ def store_kv_cache(
     n = slot_mapping.shape[0]
     kv = _flatten_kv(kv, n, layout)
     if n == 0:
+        return
+    if PLATFORM.is_hcu:
+        if layout.quantized_dtype == "e4m3" and layout.bf16_elements == 0 and layout.sf_format in ("ue8m0", "fp32"):
+            from deepinfer.hcu_ops.kv_store import store_e4m3
+
+            block_size, cache = split_kv_cache(kv_cache, layout)
+            store_e4m3(kv, cache.quantized_data, cache.sf_data, slot_mapping, block_size, layout.elements_per_sf)
+        else:
+            store_kv_cache_ref(kv, kv_cache, slot_mapping, layout=layout)
         return
     if PLATFORM.is_npu:
         cache = kv_cache.view(*kv_cache.shape[:2], layout.num_elements) if layout.quantized_dtype is None else kv_cache[:, :, 0, :]

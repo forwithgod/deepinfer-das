@@ -265,14 +265,10 @@ def _norm_hcu(
     return_bf16: bool,
     out_scale: float,
 ) -> Any:
-    """The kernel's BF16 forms in PyTorch: y = x * rsqrt(E[x^2] + eps) * (weight * out_scale), statistics in FP32."""
-    summed = x if residual is None else x + residual
-    x32 = summed.to(torch.float32)
-    rstd = torch.rsqrt(x32.pow(2).mean(dim=-1, keepdim=True) + eps)
-    y = (x32 * rstd * (weight.to(torch.float32) * out_scale)).to(x.dtype)
-    if out is not None:
-        out.copy_(y)
-        y = out
+    """y = x * rsqrt(E[x^2] + eps) * (weight * out_scale), statistics in FP32, through the HCU Triton kernel."""
+    from deepinfer.hcu_ops.norm import rms_norm
+
+    y, summed = rms_norm(x, weight, residual, eps, out=out, out_scale=out_scale)
     result = (y, y) if return_bf16 else y
     return result if residual is None else (result, summed)
 

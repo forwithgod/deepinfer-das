@@ -138,17 +138,19 @@ class EPMoE:
         if num_pairs == 0:
             return out.to(torch.bfloat16)
 
-        valid = recv_topk_idx >= 0
-        rows = valid.nonzero()[:, 0]
-        experts = recv_topk_idx[valid]
-        weights = recv_topk_weights[valid].float()
-        experts, order = torch.sort(experts, stable=True)
-        rows, weights = rows[order], weights[order]
+        # Sort the (token, slot) pairs by expert with misses (-1) last; the dispatch already told the host how many
+        # pairs there are, so taking them needs no device sync.
+        num_topk = recv_topk_idx.shape[1]
+        flat_experts = recv_topk_idx.reshape(-1)
+        experts, order = torch.sort(torch.where(flat_experts >= 0, flat_experts, self.num_local_experts), stable=True)
+        experts, order = experts[:num_pairs], order[:num_pairs]
+        rows = torch.div(order, num_topk, rounding_mode="floor")
+        weights = recv_topk_weights.reshape(-1)[order].float()
 
         padded = [(count + ROW_ALIGNMENT - 1) // ROW_ALIGNMENT * ROW_ALIGNMENT for count in counts]
-        starts = torch.tensor([0, *counts], device=recv_x.device).cumsum(0)[:-1]
-        padded_starts = torch.tensor([0, *padded], device=recv_x.device).cumsum(0)[:-1]
-        dest = torch.arange(num_pairs, device=recv_x.device) - starts[experts] + padded_starts[experts]
+        # Per expert: start of its pairs, start of its padded rows; one host-to-device copy.
+        offsets = torch.tensor([[0, *counts[:-1]], [0, *padded[:-1]]], dtype=torch.int64).cumsum(1).to(recv_x.device, non_blocking=True)
+        dest = torch.arange(num_pairs, device=recv_x.device) - offsets[0][experts] + offsets[1][experts]
         num_rows = sum(padded)
 
         m_indices = torch.full((num_rows,), -1, dtype=torch.int32, device=recv_x.device)

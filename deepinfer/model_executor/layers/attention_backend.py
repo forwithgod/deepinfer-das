@@ -160,21 +160,6 @@ def decode_mla_mqa_sparse(
     return output, lse
 
 
-def _gather_cached_kv(key_cache: torch.Tensor, indices: torch.Tensor) -> torch.Tensor:
-    """Dequantize the paged V4.1 KV rows at flat slot `indices` ([total_q, n], -1 = none) to BF16 [total_q, n, 512]."""
-    from deepinfer.model_executor.layers.tilelang_ops.cache_common import resolve_kv_cache_layout, split_kv_cache
-
-    layout = resolve_kv_cache_layout(key_cache, None)
-    assert layout.do_cast and layout.quantized_dtype == "e4m3" and layout.sf_format == "ue8m0", f"{layout=}"
-    _, cache = split_kv_cache(key_cache, layout)
-    values = cache.quantized_data.reshape(-1, layout.quantized_elements).view(torch.uint8)
-    scales = cache.sf_data.reshape(-1, cache.sf_data.shape[-1])
-    slots = indices.clamp_min(0).long()
-    data = values[slots].view(torch.float8_e4m3fn).float().unflatten(-1, (layout.num_scales, layout.elements_per_sf))
-    sf = (scales[slots][..., : layout.num_scales].to(torch.int32) << 23).view(torch.float32)
-    return (data * sf.unsqueeze(-1)).flatten(-2).to(torch.bfloat16)
-
-
 def _decode_sparse_by_gather(
     query: torch.Tensor,
     softmax_scale: float,
@@ -183,27 +168,21 @@ def _decode_sparse_by_gather(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Sparse decode over paged FP8 caches for FlashMLA builds without the V4.1 cache layout (HCU).
 
-    Gathers every query's selected rows from each (cache, indices, length) part to BF16, moves the valid ones first, and
+    Gathers every query's selected rows from each (cache, indices, length) part to BF16 with the valid ones first, and
     runs the BF16 sparse kernel over them.
     """
-    rows, valids = [], []
-    for key_cache, indices, length in caches:
-        if key_cache is None or indices is None:
-            continue
-        valid = indices >= 0
-        if length is not None:
-            valid &= torch.arange(indices.shape[1], device=indices.device) < length.unsqueeze(1)
-        rows.append(_gather_cached_kv(key_cache, indices))
-        valids.append(valid)
-    kv, valid = torch.cat(rows, dim=1), torch.cat(valids, dim=1)
-    total_q, num_rows = valid.shape
-    order = torch.argsort((~valid).to(torch.int8), dim=1, stable=True).to(torch.int32)
-    flat_indices = order + torch.arange(total_q, device=order.device, dtype=torch.int32).unsqueeze(1) * num_rows
+    from deepinfer.hcu_ops.sparse_decode import gather_sparse_kv
+
+    kv, lengths = gather_sparse_kv([part for part in caches if part[0] is not None and part[1] is not None])
+    total_q, num_rows, dim = kv.shape
+    flat_indices = torch.arange(num_rows, device=kv.device, dtype=torch.int32) + torch.arange(
+        total_q, device=kv.device, dtype=torch.int32
+    ).unsqueeze(1) * num_rows
     return prefill_attn_varlen_sparse(
         query,
-        kv.view(total_q * num_rows, 1, kv.shape[-1]),
+        kv.view(total_q * num_rows, 1, dim),
         flat_indices,
         softmax_scale,
         attn_sink=attn_sink,
-        index_length=valid.sum(dim=1, dtype=torch.int32),
+        index_length=lengths,
     )

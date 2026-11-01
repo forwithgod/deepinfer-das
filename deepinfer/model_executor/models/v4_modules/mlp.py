@@ -396,6 +396,10 @@ class DeepseekMoE(nn.Module):
             gate_force_random = input_metadata.gate_force_random_cp
         else:
             gate_force_random = input_metadata.gate_force_random
+        if PLATFORM.is_hcu and not envs.DEEPINFER_FORCE_LOAD_BALANCE:
+            # Every entry equals DEEPINFER_FORCE_LOAD_BALANCE (DFlash drafts are all False); the HCU gate pays for each
+            # force-random pass outside its kernel, so skip it when nothing can be forced.
+            gate_force_random = None
 
         eplb_layer = self._eplb_layer()
 
