@@ -1,8 +1,12 @@
-"""Expert-parallel MoE on HCU: DeepEP normal dispatch/combine with per-channel FP8 grouped GEMMs.
+"""Expert-parallel MoE on HCU with per-channel FP8 grouped GEMMs, over DeepEP's normal or low-latency kernels.
 
-Routed experts run as: dispatch BF16 tokens -> expand (token, local expert) pairs into expert-sorted rows, each expert
-padded to `ROW_ALIGNMENT` -> per-token FP8 -> grouped GEMM (gate/up) -> SwiGLU, routing weight, per-token FP8 ->
-grouped GEMM (down) -> sum the pairs back per received token -> combine.
+Normal (prefill): dispatch BF16 tokens -> expand (token, local expert) pairs into expert-sorted rows, each expert padded
+to `ROW_ALIGNMENT` -> per-token FP8 -> grouped GEMM (gate/up) -> SwiGLU, routing weight, per-token FP8 -> grouped GEMM
+(down) -> sum the pairs back per received token -> combine. The host learns the per-expert counts, so it syncs.
+
+Low-latency (decode): dispatch quantizes to per-token FP8 straight into [local experts, slots, hidden] -> masked grouped
+GEMMs with the per-expert counts left on the device -> combine applies the routing weights. Nothing waits on the host,
+so it can be captured in a CUDA graph. All EP ranks must pick the same mode in a step.
 """
 
 from __future__ import annotations
@@ -21,17 +25,29 @@ ROW_ALIGNMENT = 256
 _FP8_MAX = tl.constexpr(448.0)
 _NVL_BUFFER_BYTES = 1 << 30
 _NUM_COMM_SMS = 60
+# DeepEP low-latency dispatch: E4M3 payload with one scale per token.
+_LL_QUANT_FP8 = 2
 
 _buffers: dict[int, object] = {}
 
 
-def get_ep_buffer(group: dist.ProcessGroup) -> object:
-    """One intranode DeepEP buffer per EP group, shared by all MoE layers."""
+def get_ep_buffer(group: dist.ProcessGroup, num_experts: int, hidden: int, max_ll_tokens_per_rank: int) -> object:
+    """One intranode DeepEP buffer per EP group, shared by all MoE layers, serving both normal and low-latency kernels."""
     key = id(group)
     if key not in _buffers:
         deep_ep = import_original("deep_ep")
         deep_ep.Buffer.set_num_sms(_NUM_COMM_SMS)
-        _buffers[key] = deep_ep.Buffer(group, num_nvl_bytes=_NVL_BUFFER_BYTES, num_rdma_bytes=0, num_qps_per_rank=1, explicitly_destroy=True)
+        num_rdma_bytes = deep_ep.Buffer.get_low_latency_rdma_size_hint(max_ll_tokens_per_rank, hidden, group.size(), num_experts)
+        _buffers[key] = deep_ep.Buffer(
+            group,
+            num_nvl_bytes=_NVL_BUFFER_BYTES,
+            num_rdma_bytes=num_rdma_bytes,
+            low_latency_mode=True,
+            num_qps_per_rank=num_experts // group.size(),
+            allow_nvlink_for_low_latency_mode=True,
+            explicitly_destroy=True,
+        )
+        _buffers[key].clean_low_latency_buffer(max_ll_tokens_per_rank, hidden, num_experts)
     return _buffers[key]
 
 
@@ -45,11 +61,18 @@ def _swiglu_quant_kernel(
     stride_x,
     stride_out,
     clamp_value,
+    counts_ptr,
+    rows_per_group,
     HAS_WEIGHT: tl.constexpr,
     HAS_CLAMP: tl.constexpr,
+    MASKED: tl.constexpr,
     BLOCK: tl.constexpr,
 ):
     row = tl.program_id(0)
+    if MASKED:
+        # Rows past an expert's count hold no token.
+        if row % rows_per_group >= tl.load(counts_ptr + row // rows_per_group):
+            return
     cols = tl.arange(0, BLOCK)
     mask = cols < inter
     gate = tl.load(x_ptr + row * stride_x + cols, mask=mask, other=0.0).to(tl.float32)
@@ -69,8 +92,12 @@ def swiglu_per_token_cast(
     x: torch.Tensor,
     row_weights: torch.Tensor | None = None,
     clamp_value: float | None = None,
+    group_counts: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """silu(clamp(gate)) * clamp(up) [* row weight], then per-token E4M3; x is [M, 2 * inter] with gate first."""
+    """silu(clamp(gate)) * clamp(up) [* row weight], then per-token E4M3; x is [M, 2 * inter] with gate first.
+
+    With group_counts [G], x is G groups of M / G rows and only each group's first group_counts[g] rows are computed.
+    """
     assert x.dim() == 2 and x.stride(-1) == 1 and x.shape[1] % 2 == 0
     num_rows, inter = x.shape[0], x.shape[1] // 2
     out = torch.empty((num_rows, inter), dtype=torch.float8_e4m3fn, device=x.device)
@@ -85,8 +112,11 @@ def swiglu_per_token_cast(
             x.stride(0),
             out.stride(0),
             float(clamp_value or 0.0),
+            group_counts if group_counts is not None else sf,
+            num_rows // group_counts.numel() if group_counts is not None else 1,
             HAS_WEIGHT=row_weights is not None,
             HAS_CLAMP=clamp_value is not None,
+            MASKED=group_counts is not None,
             BLOCK=triton.next_power_of_2(inter),
         )
     return out, sf
@@ -111,6 +141,7 @@ class EPMoE:
         down: torch.Tensor,
         down_sf: torch.Tensor,
         clamp_value: float | None,
+        max_ll_tokens_per_rank: int,
     ) -> None:
         """gate_up: (local experts, 2 * inter, hidden) E4M3 with gate rows first; down: (local experts, hidden, inter); sfs per output row."""
         self.group = group
@@ -124,7 +155,8 @@ class EPMoE:
         self.gate_up_n = gate_up.shape[1]
         self.gate_up = pack_expert_weight(gate_up)
         self.down = pack_expert_weight(down)
-        self.buffer = get_ep_buffer(group)
+        self.max_ll_tokens_per_rank = max_ll_tokens_per_rank
+        self.buffer = get_ep_buffer(group, num_experts, self.hidden_size, max_ll_tokens_per_rank)
 
     def comm_weights(self) -> list[torch.Tensor]:
         """Per-expert tensors (dim 0 = local expert) that EPLB moves when it rearranges experts."""
@@ -170,8 +202,39 @@ class EPMoE:
         out.index_add_(0, rows, down_out[dest].float())
         return out.to(torch.bfloat16)
 
-    def __call__(self, x: torch.Tensor, topk_idx: torch.Tensor, topk_weights: torch.Tensor) -> torch.Tensor:
-        """x: [tokens, hidden] BF16; topk_idx: [tokens, k] physical expert ids (-1 skips); returns the routed-expert sum."""
+    def _low_latency(self, x: torch.Tensor, topk_idx: torch.Tensor, topk_weights: torch.Tensor) -> torch.Tensor:
+        (recv_x, recv_sf), counts, handle, _, _ = self.buffer.low_latency_dispatch(
+            x,
+            topk_idx,
+            topk_weights,
+            self.max_ll_tokens_per_rank,
+            self.num_experts,
+            quant_type=_LL_QUANT_FP8,
+            quant_group_size=0,
+        )
+        num_local, num_slots, hidden = recv_x.shape
+        counts = counts.int()
+        expected_m = max(1, x.shape[0] * topk_idx.shape[1] * self.group.size() // self.num_experts)
+        gate_up_out = torch.empty((num_local, num_slots, self.gate_up_n), dtype=torch.bfloat16, device=x.device)
+        deepgemm.m_grouped_fp8_gemm_nt_masked(
+            (recv_x, recv_sf.reshape(num_local, num_slots)), (self.gate_up, self.gate_up_sf), gate_up_out, counts, expected_m
+        )
+        act, act_sf = swiglu_per_token_cast(gate_up_out.view(num_local * num_slots, -1), clamp_value=self.clamp_value, group_counts=counts)
+        down_out = torch.empty((num_local, num_slots, hidden), dtype=torch.bfloat16, device=x.device)
+        deepgemm.m_grouped_fp8_gemm_nt_masked(
+            (act.view(num_local, num_slots, -1), act_sf.view(num_local, num_slots)), (self.down, self.down_sf), down_out, counts, expected_m
+        )
+        combined, _, _ = self.buffer.low_latency_combine(down_out, topk_idx, topk_weights, handle)
+        return combined
+
+    def __call__(self, x: torch.Tensor, topk_idx: torch.Tensor, topk_weights: torch.Tensor, low_latency: bool = False) -> torch.Tensor:
+        """x: [tokens, hidden] BF16; topk_idx: [tokens, k] physical expert ids (-1 skips); returns the routed-expert sum.
+
+        low_latency needs tokens <= max_ll_tokens_per_rank and must agree across the EP group.
+        """
+        if low_latency:
+            assert x.shape[0] <= self.max_ll_tokens_per_rank, f"{x.shape[0]=} > {self.max_ll_tokens_per_rank=}"
+            return self._low_latency(x, topk_idx.long(), topk_weights.float())
         world_size = self.group.size()
         topk_idx = topk_idx.long()
         num_tokens_per_rank, num_tokens_per_rdma_rank, num_tokens_per_expert, is_token_in_rank, _ = self.buffer.get_dispatch_layout(

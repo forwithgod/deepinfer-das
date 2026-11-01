@@ -221,6 +221,7 @@ class DeepseekMoE(nn.Module):
                 linear2.data,
                 linear2.sf,
                 clamp_value=moe_module.swiglu_clamp_value,
+                max_ll_tokens_per_rank=self.max_num_decoding_tokens,
             )
             self.gate_up_proj_weight = self.down_proj_weight = None
         elif self.use_fp4_weight:
@@ -604,7 +605,8 @@ class DeepseekMoE(nn.Module):
         topk_idx, topk_weights = self.gate_forward(hidden_states_bf16, input_metadata)
 
         if self.hcu_moe is not None:
-            routed = self.hcu_moe(hidden_states_bf16, topk_idx, topk_weights)
+            # Decode steps of all EP ranks agree on is_prompt and stay within the decoding token budget.
+            routed = self.hcu_moe(hidden_states_bf16, topk_idx, topk_weights, low_latency=not input_metadata.is_prompt)
             return self.shared_forward(hidden_states_bf16, out_acc=routed) if self.has_shared else routed
 
         try:

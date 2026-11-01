@@ -221,9 +221,11 @@ class EngramRuntime:
         for embedding in embeddings:
             embedding.release_storage()
 
-    def fetch(self, hashes: torch.Tensor) -> dict[int, Callable]:
+    def fetch(self, hashes: torch.Tensor, num_padded_tokens: int | None = None) -> dict[int, Callable]:
+        """num_padded_tokens: a token count every engram rank pads to this step (HCU decode), so no rank has to ask."""
         hooks = self._buffer.fetch(
             hashes,
             use_tma_aligned_col_major_sf=True,
+            **({"num_padded_tokens": num_padded_tokens} if num_padded_tokens is not None else {}),
         )
         return {layer.layer_id: hook for layer, hook in zip(self._layers, hooks, strict=True)}

@@ -95,6 +95,11 @@ class EngramBuffer:
             for sf, rows in zip(self.sfs, self.num_entries_per_layer, strict=True):
                 assert sf.shape == (rows, self.hidden_size // _FP8_SF_GROUP), f"{sf.shape=}"
 
+    def _rows_per_layer(self, device: torch.device) -> torch.Tensor:
+        if getattr(self, "_rows", None) is None:
+            self._rows = torch.tensor(self.num_entries_per_layer, dtype=torch.int64, device=device).view(-1, 1, 1)
+        return self._rows
+
     def destroy(self) -> None:
         self.weights, self.sfs = [], None
 
@@ -110,19 +115,24 @@ class EngramBuffer:
         entry = torch.arange(num_entries, device=owner.device).view(1, 1, -1)
         return recv[owner, layer, token, entry]
 
-    def fetch(self, hashes: torch.Tensor, **_: Any) -> list[Callable[[], torch.Tensor]]:
+    def fetch(self, hashes: torch.Tensor, num_padded_tokens: int | None = None, **_: Any) -> list[Callable[[], torch.Tensor]]:
         """hashes: [num_layers, num_tokens, num_entries_per_token] int32 global row ids.
+
+        num_padded_tokens: a size every rank pads to this step; otherwise the ranks agree on the largest batch (a host sync).
 
         Returns one hook per layer yielding the BF16 embeddings [num_tokens, num_entries_per_token * hidden].
         """
         num_layers, num_tokens, num_entries = hashes.shape
         assert num_layers == len(self.weights) and num_entries == self.num_entries_per_token
         assert num_tokens <= self.max_num_tokens, f"{num_tokens=} > {self.max_num_tokens=}"
-        rows = torch.tensor(self.num_entries_per_layer, dtype=torch.int64, device=hashes.device).view(-1, 1, 1)
+        rows = self._rows_per_layer(hashes.device)
 
-        max_tokens = hashes.new_tensor(num_tokens, dtype=torch.int64)
-        dist.all_reduce(max_tokens, op=dist.ReduceOp.MAX, group=self.group)
-        padded = hashes.new_zeros((num_layers, int(max_tokens), num_entries))
+        if num_padded_tokens is None:
+            max_tokens = hashes.new_tensor(num_tokens, dtype=torch.int64)
+            dist.all_reduce(max_tokens, op=dist.ReduceOp.MAX, group=self.group)
+            num_padded_tokens = int(max_tokens)
+        assert num_tokens <= num_padded_tokens, f"{num_tokens=} > {num_padded_tokens=}"
+        padded = hashes.new_zeros((num_layers, num_padded_tokens, num_entries))
         padded[:, :num_tokens] = hashes
         padded = padded.long()
         requested = padded.new_empty((self.world_size, *padded.shape))
