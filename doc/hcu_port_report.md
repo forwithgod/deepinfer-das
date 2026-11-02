@@ -106,14 +106,6 @@ Checkpoint 的 index.json 已过时（列出的是 `.scale`，还有 43 个 BF16
 | low-latency MoE（eager） | 123 |
 | + CUDA Graph | **44** |
 
-```mermaid
-xychart-beta
-    title "decode 单步时间 (ms)"
-    x-axis ["初始", "gather", "去同步", "sparse", "fused", "LL MoE", "Graph"]
-    y-axis "ms" 0 --> 1700
-    bar [1650, 200, 183, 162, 150, 123, 44]
-```
-
 用 CUDA Graph 后约 20 步/s，GPU 忙碌约 87%，CPU 侧 launch 约 10 ms。Graph batch size 为 [1, 2, 4]。
 
 ### Prefill indexer logits（8192 query × 16384 KV × 32 head）
