@@ -4,7 +4,7 @@ import tilelang.language as T
 from ..cache_common import KVCacheFormat
 from ..common import FLOAT4_E2M1_MAX, FLOAT8E4M3_MAX, FLOAT8E4M3_MIN_POSITIVE, FP8_AMAX_MARGIN
 from .quant import ue8m0_exp_scale
-from tile_kernels.config import get_tilelang_target
+from deepinfer.model_executor.layers.tilelang_ops.common import get_tilelang_target
 
 
 @T.macro

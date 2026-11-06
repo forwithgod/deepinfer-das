@@ -3,7 +3,7 @@ from typing import Any
 
 import tilelang
 import tilelang.language as T
-from tile_kernels.config import get_tilelang_target
+from deepinfer.model_executor.layers.tilelang_ops.common import get_tilelang_target
 from deepinfer.model_executor.layers.tilelang_ops.common import hcu_pass_configs
 
 

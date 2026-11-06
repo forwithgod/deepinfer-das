@@ -72,8 +72,19 @@ def use_ref_on_hcu(fn):
     return wrapper
 
 
+def get_tilelang_target() -> str:
+    """TileLang's `auto` target resolves to its HCU backend; explicit 'hip'/'rocm' targets lack tl.copy lowering."""
+    import torch
+
+    return "cuda" if torch.version.hip is None else "auto"
+
+
 def hcu_pass_configs(pass_configs: dict) -> dict:
-    """The HCU code generator emits at most 4-lane vector index expressions; disable vectorization there."""
+    """Disable vectorization on HCU, for kernels its code generator cannot vectorize.
+
+    With the TileKernels low-precision codegen patch most kernels vectorize fine; the ones still listed here hit a
+    bit_cast between an int and a wider thread_buffer (`sizeof(int) == sizeof(tl::thread_buffer<signed char, 8>)`).
+    """
     import tilelang
     import torch
 

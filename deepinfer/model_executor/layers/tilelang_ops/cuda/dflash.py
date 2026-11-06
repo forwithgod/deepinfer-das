@@ -2,14 +2,13 @@ from typing import Any
 
 import tilelang
 import tilelang.language as T
-from tile_kernels.config import get_tilelang_target
-from deepinfer.model_executor.layers.tilelang_ops.common import hcu_pass_configs
+from deepinfer.model_executor.layers.tilelang_ops.common import get_tilelang_target
 
 
 @tilelang.jit(
     out_idx=None,
     target=get_tilelang_target(),
-    pass_configs=hcu_pass_configs({"tl.disable_tma_lower": True}),
+    pass_configs={"tl.disable_tma_lower": True},
 )
 def confidence_head_fused_tl(
     n_embed: int,
@@ -75,11 +74,11 @@ def confidence_head_fused_tl(
 
 
 @tilelang.jit(
-    pass_configs=hcu_pass_configs({
+    pass_configs={
         tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
         tilelang.PassConfigKey.TL_DISABLE_TMA_LOWER: True,
         tilelang.PassConfigKey.TL_DISABLE_DATA_RACE_CHECK: True,
-    }),
+    },
 )
 def dflash_input_store_tl(
     n_embed: int,

@@ -5,7 +5,7 @@ import tilelang.language as T
 
 from ..common import DRAFT_PROB_PENALTY
 from .random_sampling import Config, accumulate, block_cumsum, block_cumsum_parts, sample_offset, sample_select
-from tile_kernels.config import get_tilelang_target
+from deepinfer.model_executor.layers.tilelang_ops.common import get_tilelang_target
 
 
 @tilelang.jit(

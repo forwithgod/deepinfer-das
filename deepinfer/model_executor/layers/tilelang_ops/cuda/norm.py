@@ -6,7 +6,7 @@ import tilelang.language as T
 
 from ..common import FLOAT8E4M3_MAX, FP8_AMAX_MARGIN, align, ceil_div, is_power_of_two
 from .quant import ue8m0_exp_scale
-from tile_kernels.config import get_tilelang_target
+from deepinfer.model_executor.layers.tilelang_ops.common import get_tilelang_target
 
 
 @tilelang.jit(

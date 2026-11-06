@@ -2,7 +2,7 @@ import tilelang
 import tilelang.language as T
 
 from deepinfer.model_executor.layers.tilelang_ops.cache_common import KVCacheFormat
-from tile_kernels.config import get_tilelang_target
+from deepinfer.model_executor.layers.tilelang_ops.common import get_tilelang_target
 
 
 @tilelang.jit(
