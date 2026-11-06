@@ -2,15 +2,15 @@ import tilelang
 import tilelang.language as T
 
 from deepinfer.model_executor.layers.tilelang_ops.cache_common import KVCacheFormat
-from deepinfer.model_executor.layers.tilelang_ops.common import get_tilelang_target
+from deepinfer.model_executor.layers.tilelang_ops.common import get_tilelang_target, hcu_pass_configs
 
 
 @tilelang.jit(
     out_idx=None,
     target=get_tilelang_target(),
-    pass_configs={
+    pass_configs=hcu_pass_configs({
         tilelang.PassConfigKey.TL_DISABLE_TMA_LOWER: True,
-    },
+    }),
 )
 def load_paged_kv_cache_tl(
     layout: KVCacheFormat,

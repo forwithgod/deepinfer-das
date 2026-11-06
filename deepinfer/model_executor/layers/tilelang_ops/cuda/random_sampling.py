@@ -241,7 +241,8 @@ def random_sampling_tl(vocab_size: int, is_nextn_predict: bool) -> Any:
             T.pdl_sync()
             acc_frag = T.alloc_fragment((BD,), SCALE_DTYPE)
             T.fill(acc_frag, 0)
-            for chunk in T.unroll(N_CHUNKS, unroll_factor=4):
+            # The HCU dialect's unroll takes the factor as an annotation; only the CUDA one has an `unroll_factor` kwarg.
+            for chunk in T.unroll(N_CHUNKS, annotations={"pragma_unroll_factor": 4}):
                 pf = T.alloc_fragment((BD,), T.float)
                 T.copy(probs[row, chunk * BD], pf)
                 accumulate(cfg, pf, acc_frag)

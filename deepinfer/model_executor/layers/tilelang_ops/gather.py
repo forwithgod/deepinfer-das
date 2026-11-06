@@ -78,9 +78,6 @@ _GATHER_BRANCH_PARAMS = [
 ]
 
 
-@pytest.mark.parametrize("n,d,m", _GATHER_BRANCH_PARAMS)
-@pytest.mark.parametrize("has_oob", [False, True])
-@pytest.mark.parametrize("strided_x", [False, True])
 def gather_ref(
     x: torch.Tensor,
     index: torch.Tensor,
@@ -96,6 +93,9 @@ def gather_ref(
     return out
 
 
+@pytest.mark.parametrize("n,d,m", _GATHER_BRANCH_PARAMS)
+@pytest.mark.parametrize("has_oob", [False, True])
+@pytest.mark.parametrize("strided_x", [False, True])
 def test_gather(n: int, d: int, m: int, has_oob: bool, strided_x: bool) -> None:
     torch.set_default_device("cuda")
     x = torch.randn(n, d)

@@ -23,10 +23,8 @@ from deepinfer.model_executor.layers.tilelang_ops.cache_common import (
     split_kv_cache,
 )
 from deepinfer.model_executor.layers.tilelang_ops.store_kv_cache import store_kv_cache_ref
-from deepinfer.model_executor.layers.tilelang_ops.common import use_ref_on_hcu
 
 
-@use_ref_on_hcu
 def load_paged_kv_cache(
     kv_cache: torch.Tensor,
     load_segments: torch.Tensor,
@@ -67,6 +65,10 @@ def load_paged_kv_cache(
     assert load_segments.is_contiguous()
 
     layout = resolve_kv_cache_layout(kv_cache, layout, sf_format=sf_format)
+    if layout.quantized_dtype == "e2m1" and PLATFORM.is_hcu:
+        # HCU has no FP4, so this port never stores one; its codegen also rejects the scalar e2m1 reads this kernel
+        # would need ("fp4 buffer ops only support lanes 2, 4, 8, 16, or 32").
+        return load_paged_kv_cache_ref(kv_cache, load_segments, total_k, out, layout=layout, sf_format=sf_format)
     assert kv_cache.device == load_segments.device
 
     if not layout.do_cast and layout.quantized_dtype is not None:

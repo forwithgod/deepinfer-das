@@ -1,5 +1,6 @@
 from typing import Any, Literal
 
+import tile_kernels.config
 import tilelang
 import torch
 from tilelang import language as T
@@ -163,6 +164,10 @@ def remap_draft_topk_tl(
     threads = 256
     B = threads * 2
     pool_size = 25856 if force_topk <= 1024 else 44032
+    # The pool is only a chunk width over the vocabulary, so a device with less shared memory per block just sweeps it
+    # in more rounds. HCU has 64 KiB, where the SM100 sizes above would make the launch fail with "invalid argument".
+    max_pool_size = tile_kernels.config.get_max_smem_per_sm() // 4
+    pool_size = min(pool_size, max_pool_size)
     force_topk_align = T.ceildiv(force_topk, B) * B
 
     @T.prim_func
