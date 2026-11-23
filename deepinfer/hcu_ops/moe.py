@@ -3,6 +3,9 @@
 Normal (prefill): dispatch BF16 tokens -> expand (token, local expert) pairs into expert-sorted rows, each expert padded
 to `ROW_ALIGNMENT` -> per-token FP8 -> grouped GEMM (gate/up) -> SwiGLU, routing weight, per-token FP8 -> grouped GEMM
 (down) -> sum the pairs back per received token -> combine. The host learns the per-expert counts, so it syncs.
+With `DEEPINFER_MOE_SCATTER=1` (default) the layout follows sglang: DeepEP's dispatch reports the per-expert counts
+already aligned to `expert_alignment`, one Triton kernel scatters the token rows into those padded slots with an
+atomic cursor, and a second one gathers the topk contributions back in a fixed order.
 
 Low-latency (decode): dispatch quantizes to per-token FP8 straight into [local experts, slots, hidden] -> masked grouped
 GEMMs with the per-expert counts left on the device -> combine applies the routing weights. Nothing waits on the host,
@@ -19,14 +22,21 @@ import torch.distributed as dist
 import triton
 import triton.language as tl
 
+from deepinfer.hcu_ops.ep_scatter import ep_gather, ep_scatter
 from deepinfer.hcu_ops.fp8 import per_token_cast
 from deepinfer.hcu_ops.import_hook import import_original
 
 # `deepgemm.m_grouped_*_contiguous` needs every expert's rows padded to this many.
 ROW_ALIGNMENT = 256
+
+# sglang-style layout: the counts come back aligned from DeepEP and one scatter kernel
+# builds the expert-major padded rows (no torch.sort, no permutes).
+_USE_SCATTER = os.environ.get("DEEPINFER_MOE_SCATTER", "1") == "1"
+
 # Fused alternative: one kernel does dispatch -> gate/up GEMM -> SwiGLU + per-token
 # quant -> down GEMM -> combine, so it also replaces the low-latency decode path.
 _USE_MEGA = os.environ.get("DEEPINFER_MOE_MEGA") == "1"
+
 _FP8_MAX = tl.constexpr(448.0)
 _NVL_BUFFER_BYTES = 1 << 30
 _NUM_COMM_SMS = 60
@@ -220,8 +230,42 @@ class EPMoE:
             return [self.gate_up_sf, self.down_sf]
         return [self.gate_up, self.down, self.gate_up_sf, self.down_sf]
 
+    def _experts_scatter(self, recv_x, recv_topk_idx, recv_topk_weights, counts):
+        """sglang-style layout: DeepEP aligned the counts, one kernel scatters the rows.
+
+        `expert_start_loc` doubles as a running cursor, so each (token, slot) pair
+        grabs the next padded slot of its expert and records the destination for the
+        gather.  Nothing is sorted and nothing is permuted back.  The atomic only
+        decides the row order inside an expert block; the GEMM is row-wise, so no
+        number depends on it.
+        """
+        num_rows = sum(counts)
+        dev = recv_x.device
+        counts_dev = torch.tensor(counts, dtype=torch.int32, device=dev)
+        expanded, row_w, m_idx, dest = ep_scatter(
+            recv_x, recv_topk_idx, recv_topk_weights, counts_dev, num_rows
+        )
+
+        gate_up_out = torch.empty((num_rows, self.gate_up_n), dtype=torch.bfloat16, device=dev)
+        deepgemm.m_grouped_fp8_gemm_nt_contiguous(
+            per_token_cast(expanded), (self.gate_up, self.gate_up_sf), gate_up_out, m_idx
+        )
+        del expanded
+        act = swiglu_per_token_cast(gate_up_out, row_w, self.clamp_value)
+        del gate_up_out
+        down_out = torch.empty((num_rows, self.hidden_size), dtype=torch.bfloat16, device=dev)
+        deepgemm.m_grouped_fp8_gemm_nt_contiguous(
+            act, (self.down, self.down_sf), down_out, m_idx
+        )
+
+        # deterministic gather: every token accumulates its topk in k order in registers,
+        # unlike index_add_, whose atomic accumulation changes the fp32 rounding order.
+        return ep_gather(down_out, recv_topk_idx, recv_topk_weights.float(), dest, recv_x.shape[0])
+
     def _experts(self, recv_x: torch.Tensor, recv_topk_idx: torch.Tensor, recv_topk_weights: torch.Tensor, counts: list[int]) -> torch.Tensor:
         """Compute sum_k w_k * expert_k(x) for every received token, over its experts on this rank."""
+        if _USE_SCATTER:
+            return self._experts_scatter(recv_x, recv_topk_idx, recv_topk_weights, counts)
         num_recv = recv_x.shape[0]
         out = torch.zeros((num_recv, self.hidden_size), dtype=torch.float32, device=recv_x.device)
         num_pairs = sum(counts)
@@ -334,6 +378,7 @@ class EPMoE:
             num_tokens_per_expert=num_tokens_per_expert,
             topk_idx=topk_idx,
             topk_weights=topk_weights.float(),
+            expert_alignment=ROW_ALIGNMENT,
             config=type(self.buffer).get_dispatch_config(world_size),
         )
         expert_out = self._experts(recv_x, recv_topk_idx, recv_topk_weights, counts)
