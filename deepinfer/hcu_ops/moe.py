@@ -11,6 +11,8 @@ so it can be captured in a CUDA graph. All EP ranks must pick the same mode in a
 
 from __future__ import annotations
 
+import os
+
 import deepgemm
 import torch
 import torch.distributed as dist
@@ -22,6 +24,9 @@ from deepinfer.hcu_ops.import_hook import import_original
 
 # `deepgemm.m_grouped_*_contiguous` needs every expert's rows padded to this many.
 ROW_ALIGNMENT = 256
+# Fused alternative: one kernel does dispatch -> gate/up GEMM -> SwiGLU + per-token
+# quant -> down GEMM -> combine, so it also replaces the low-latency decode path.
+_USE_MEGA = os.environ.get("DEEPINFER_MOE_MEGA") == "1"
 _FP8_MAX = tl.constexpr(448.0)
 _NVL_BUFFER_BYTES = 1 << 30
 _NUM_COMM_SMS = 60
@@ -29,6 +34,24 @@ _NUM_COMM_SMS = 60
 _LL_QUANT_FP8 = 2
 
 _buffers: dict[int, object] = {}
+_mega_buffers: dict[tuple, object] = {}
+
+
+def get_mega_buffer(group, num_experts: int, max_tokens_per_rank: int, num_topk: int,
+                    hidden: int, intermediate: int):
+    """One symmetric MegaMoE buffer per EP group and shape, shared by every MoE layer.
+
+    Allocating per layer would cost ~72 GB per rank at 8k tokens; the fused kernel
+    only uses the buffer while a layer runs, so one copy per group is enough.
+    """
+    key = (id(group), num_experts, max_tokens_per_rank, num_topk, hidden, intermediate)
+    if key not in _mega_buffers:
+        from deepgemm import mega as mega_moe
+
+        _mega_buffers[key] = mega_moe.get_symm_buffer_for_mega_moe(
+            group, num_experts, max_tokens_per_rank, num_topk, hidden, intermediate
+        )
+    return _mega_buffers[key]
 
 
 def get_ep_buffer(group: dist.ProcessGroup, num_experts: int, hidden: int, max_ll_tokens_per_rank: int) -> object:
@@ -142,6 +165,8 @@ class EPMoE:
         down_sf: torch.Tensor,
         clamp_value: float | None,
         max_ll_tokens_per_rank: int,
+        num_topk: int | None = None,
+        max_tokens_per_rank: int | None = None,
     ) -> None:
         """gate_up: (local experts, 2 * inter, hidden) E4M3 with gate rows first; down: (local experts, hidden, inter); sfs per output row."""
         self.group = group
@@ -153,13 +178,46 @@ class EPMoE:
         self.gate_up_sf = gate_up_sf.contiguous()
         self.down_sf = down_sf.contiguous()
         self.gate_up_n = gate_up.shape[1]
-        self.gate_up = pack_expert_weight(gate_up)
-        self.down = pack_expert_weight(down)
+        # MegaMoE keeps its own Marlin w6 copy of the experts, packed from the
+        # per-channel FP8 weights before they are converted for the other paths.
+        self.mega = None
+        if _USE_MEGA:
+            from deepgemm import mega as mega_moe
+
+            assert num_topk is not None and max_tokens_per_rank is not None, (
+                "DEEPINFER_MOE_MEGA=1 needs num_topk and max_tokens_per_rank"
+            )
+            self.num_topk = int(num_topk)
+            self.mega = mega_moe
+            self.mega_l1, self.mega_l2 = mega_moe.transform_weights_for_mega_moe(
+                (gate_up, gate_up_sf), (down, down_sf)
+            )
+            self.mega_buffer = get_mega_buffer(
+                group,
+                num_experts,
+                int(max_tokens_per_rank),
+                self.num_topk,
+                self.hidden_size,
+                self.gate_up_n // 2,
+            )
+        if self.mega is not None:
+            # The fused path never reads the framework layout again: release it, keeping
+            # the source experts next to the w6 copy does not fit (102.84 GiB + ~29 GiB).
+            self.gate_up = self.down = None
+            gate_up.untyped_storage().resize_(0)
+            down.untyped_storage().resize_(0)
+        else:
+            self.gate_up = pack_expert_weight(gate_up)
+            self.down = pack_expert_weight(down)
         self.max_ll_tokens_per_rank = max_ll_tokens_per_rank
         self.buffer = get_ep_buffer(group, num_experts, self.hidden_size, max_ll_tokens_per_rank)
 
     def comm_weights(self) -> list[torch.Tensor]:
         """Per-expert tensors (dim 0 = local expert) that EPLB moves when it rearranges experts."""
+        if self.mega is not None:
+            # MegaMoE keeps its own w6 copy and the framework layout is released, so
+            # only the scales can be reported; EPLB must stay disabled in this mode.
+            return [self.gate_up_sf, self.down_sf]
         return [self.gate_up, self.down, self.gate_up_sf, self.down_sf]
 
     def _experts(self, recv_x: torch.Tensor, recv_topk_idx: torch.Tensor, recv_topk_weights: torch.Tensor, counts: list[int]) -> torch.Tensor:
@@ -202,6 +260,32 @@ class EPMoE:
         out.index_add_(0, rows, down_out[dest].float())
         return out.to(torch.bfloat16)
 
+    def _mega(self, x: torch.Tensor, topk_idx: torch.Tensor, topk_weights: torch.Tensor) -> torch.Tensor:
+        """One fused kernel: dispatch -> gate/up -> SwiGLU+quant -> down -> combine.
+
+        The launcher picks the LL or HT family from the expected tokens per expert,
+        so the same call serves prefill and decode.  ``mega_moe_preprocess`` writes
+        the quantized activations and the routing into the symmetric buffer.
+        """
+        num_tokens = x.shape[0]
+        if num_tokens == 0:
+            return torch.empty((0, self.hidden_size), dtype=torch.bfloat16, device=x.device)
+        assert num_tokens <= self.mega_buffer.num_max_tokens_per_rank, (
+            f"{num_tokens=} > {self.mega_buffer.num_max_tokens_per_rank=}"
+        )
+        self.mega.mega_moe_preprocess(x, topk_idx.long(), topk_weights.float(), self.mega_buffer, num_tokens)
+        out = torch.empty((num_tokens, self.hidden_size), dtype=torch.bfloat16, device=x.device)
+        clamp = float("inf") if self.clamp_value is None else float(self.clamp_value)
+        self.mega.fp8_mega_moe(
+            out,
+            self.mega_l1,
+            self.mega_l2,
+            self.mega_buffer,
+            activation_clamp=clamp,
+            fast_math=True,
+        )
+        return out
+
     def _low_latency(self, x: torch.Tensor, topk_idx: torch.Tensor, topk_weights: torch.Tensor) -> torch.Tensor:
         (recv_x, recv_sf), counts, handle, _, _ = self.buffer.low_latency_dispatch(
             x,
@@ -232,6 +316,8 @@ class EPMoE:
 
         low_latency needs tokens <= max_ll_tokens_per_rank and must agree across the EP group.
         """
+        if self.mega is not None:
+            return self._mega(x, topk_idx, topk_weights)
         if low_latency:
             assert x.shape[0] <= self.max_ll_tokens_per_rank, f"{x.shape[0]=} > {self.max_ll_tokens_per_rank=}"
             return self._low_latency(x, topk_idx.long(), topk_weights.float())
