@@ -222,6 +222,8 @@ class DeepseekMoE(nn.Module):
                 linear2.sf,
                 clamp_value=moe_module.swiglu_clamp_value,
                 max_ll_tokens_per_rank=self.max_num_decoding_tokens,
+                num_topk=self.num_topk,
+                max_tokens_per_rank=self.max_num_tokens,
             )
             self.gate_up_proj_weight = self.down_proj_weight = None
         elif self.use_fp4_weight:
