@@ -370,6 +370,16 @@ class EPMoE:
         num_tokens_per_rank, num_tokens_per_rdma_rank, num_tokens_per_expert, is_token_in_rank, _ = self.buffer.get_dispatch_layout(
             topk_idx, self.num_experts
         )
+        dispatch_kwargs = {}
+        if _USE_SCATTER:
+            # DeepEP rounds the reported per-expert counts up to ROW_ALIGNMENT and leaves
+            # recv_x compact.  The scatter kernel uses those counts as per-expert slot
+            # capacity, which is what it needs.  The padded path instead derives its own
+            # offsets from the counts and truncates the sorted pair list with sum(counts),
+            # so aligned counts would keep the num_local_experts sentinels and make
+            # offsets[0][experts] index out of bounds (unchecked on device -> garbage dest
+            # -> the later index_add_ faults).  Ask for alignment only when scattering.
+            dispatch_kwargs["expert_alignment"] = ROW_ALIGNMENT
         recv_x, recv_topk_idx, recv_topk_weights, counts, handle, _ = self.buffer.dispatch(
             x,
             num_tokens_per_rank=num_tokens_per_rank,
@@ -378,8 +388,8 @@ class EPMoE:
             num_tokens_per_expert=num_tokens_per_expert,
             topk_idx=topk_idx,
             topk_weights=topk_weights.float(),
-            expert_alignment=ROW_ALIGNMENT,
             config=type(self.buffer).get_dispatch_config(world_size),
+            **dispatch_kwargs,
         )
         expert_out = self._experts(recv_x, recv_topk_idx, recv_topk_weights, counts)
         combined, _, _ = self.buffer.combine(expert_out, handle, config=type(self.buffer).get_combine_config(world_size))
