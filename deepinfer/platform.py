@@ -34,6 +34,11 @@ class Platform:
     def is_npu(self) -> bool:
         return self.enum is PlatformEnum.NPU
 
+    @property
+    def is_hcu(self) -> bool:
+        """Hygon HCU: a GPU platform (HIP behind the torch.cuda API) without SM100-only features."""
+        return False
+
     def pin_host_memory(self, tensor: torch.Tensor) -> None:
         """Pin host memory so async H2D/D2H copies can use the DMA fast path.
 
@@ -81,6 +86,30 @@ class PlatformGPU(Platform):
         options.config.max_ctas = envs.DEEPINFER_NCCL_NUM_SMS
         options.config.min_ctas = envs.DEEPINFER_NCCL_NUM_SMS
         return options
+
+
+class PlatformHCU(PlatformGPU):
+    """Hygon HCU (gfx938). Linear and expert weights use per-channel FP8 with FP32 scales instead of MXFP8/MXFP4."""
+
+    def __init__(self) -> None:
+        import torch
+
+        # Packed UE8M0 KV scales keep the CUDA layout; per-channel weight scales are FP32 and handled separately.
+        self.fp8_sf_type = torch.int32
+
+        from deepinfer.hcu_ops import tilelang_compat
+
+        tilelang_compat.install()
+
+    @property
+    def is_hcu(self) -> bool:
+        return True
+
+    def get_distributed_options(self) -> object:
+        import torch.distributed as dist
+
+        # RCCL does not take the NCCL CTA limits.
+        return dist.ProcessGroupNCCL.Options()
 
 
 class PlatformNPU(Platform):
@@ -223,5 +252,5 @@ class PlatformNPU(Platform):
 def get_platform() -> Platform:
     from deep_cluster.hardware import accelerator_kind
 
-    platform_class = PlatformNPU if accelerator_kind() == "ascend" else PlatformGPU
+    platform_class = {"ascend": PlatformNPU, "hcu": PlatformHCU}.get(accelerator_kind(), PlatformGPU)
     return platform_class()

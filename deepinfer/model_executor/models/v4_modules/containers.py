@@ -69,7 +69,14 @@ def materialize_hf_parameter(param: nn.Parameter, *, device: str, packed_fp4: bo
     if target.type == "cuda" and target.index is None:
         target = torch.device("cuda", torch.cuda.current_device())
 
-    if packed_fp4:
+    if getattr(param, "channel_fp8", False) and hasattr(param, "n_experts"):
+        # Per-channel FP8 experts load straight into the HF (expert, h_out, h_in) layout.
+        n_experts = param.n_experts
+        k, remainder = divmod(param.shape[0], n_experts)
+        assert remainder == 0 and param.dtype == torch.float8_e4m3fn
+        result = nn.Parameter(torch.empty((n_experts, param.shape[1], k), dtype=param.dtype, device=target), requires_grad=False)
+        sf = torch.empty((n_experts, param.shape[1]), dtype=torch.float32, device=target)
+    elif packed_fp4:
         assert param.ndim == 2 and param.dtype == torch.float8_e4m3fn
         n_experts = getattr(param, "n_experts", None)
         assert isinstance(n_experts, int) and n_experts > 0
@@ -110,7 +117,7 @@ def materialize_hf_parameter(param: nn.Parameter, *, device: str, packed_fp4: bo
     return result
 
 
-def prepare_meta_fp8(model: nn.Module) -> None:
+def prepare_meta_fp8(model: nn.Module, *, channel_fp8: bool = False) -> None:
     """Declare FP8 weights and scale shapes on meta.
 
     Heads use BF16. Expert metadata is 2D until packed FP4 materialization.
@@ -127,9 +134,18 @@ def prepare_meta_fp8(model: nn.Module) -> None:
             sf_shape = (weight.shape[0], weight.shape[1] // block)
         elif isinstance(module, nn.Linear) and getattr(module, "use_fp8_gemm", False):
             weight = module.weight
-            sf_shape = tuple((dim + block - 1) // block for dim in weight.shape)
+            if not channel_fp8:
+                sf_shape = tuple((dim + block - 1) // block for dim in weight.shape)
+            elif hasattr(weight, "n_experts"):
+                # Routed experts: (n_experts * h_in, h_out) metadata, one scale per expert output channel.
+                sf_shape = (weight.n_experts, weight.shape[1])
+            else:
+                # Per-channel FP8: one scale per output row (HF `weight_scale_inv`, shape [N, 1]).
+                sf_shape = (weight.shape[0], 1)
         else:
             continue
         assert weight.is_meta, "HF parameter preparation must not quantize initialized weights"
         weight.data = weight.data.to(torch.float8_e4m3fn)
         weight.sf = torch.empty(sf_shape, device="meta", dtype=torch.float32)
+        if channel_fp8:
+            weight.channel_fp8 = True

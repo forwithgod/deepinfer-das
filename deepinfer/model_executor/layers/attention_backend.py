@@ -1,6 +1,12 @@
+import flash_mla
 import torch
-from flash_mla import flash_mla_sparse_fwd, flash_mla_with_kvcache, fused_norm_rope_attn_rope_cast
+from flash_mla import flash_mla_sparse_fwd, flash_mla_with_kvcache
 from flash_mla.flash_mla_interface import FlashMLASchedMeta
+
+from deepinfer import PLATFORM
+
+# HCU FlashMLA has no fused norm/rope/attn/rope/cast kernel; HCU never requests it.
+fused_norm_rope_attn_rope_cast = getattr(flash_mla, "fused_norm_rope_attn_rope_cast", None)
 
 FLASH_MLA_HEAD_CHOICES = (64, 128)
 
@@ -120,6 +126,14 @@ def decode_mla_mqa_sparse(
         )
         return (output_fp8, output_sf), lse
 
+    if PLATFORM.is_hcu:
+        return _decode_sparse_by_gather(
+            query,
+            softmax_scale,
+            attn_sink,
+            ((key_cache, indices_in_kvcache, index_length), (key_cache_extra, indices_in_kvcache_extra, index_length_extra)),
+        )
+
     num_heads = query.shape[1]
     query, attn_sink, padded_heads = _pad_attention_heads(query.unsqueeze(1), 2, attn_sink)
     output, lse = flash_mla_with_kvcache(
@@ -144,3 +158,31 @@ def decode_mla_mqa_sparse(
     if padded_heads is not None:
         output, lse = output[:, :num_heads], lse[:, :num_heads]
     return output, lse
+
+
+def _decode_sparse_by_gather(
+    query: torch.Tensor,
+    softmax_scale: float,
+    attn_sink: torch.Tensor | None,
+    caches: tuple[tuple[torch.Tensor | None, torch.Tensor | None, torch.Tensor | None], ...],
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Sparse decode over paged FP8 caches for FlashMLA builds without the V4.1 cache layout (HCU).
+
+    Gathers every query's selected rows from each (cache, indices, length) part to BF16 with the valid ones first, and
+    runs the BF16 sparse kernel over them.
+    """
+    from deepinfer.hcu_ops.sparse_decode import gather_sparse_kv
+
+    kv, lengths = gather_sparse_kv([part for part in caches if part[0] is not None and part[1] is not None])
+    total_q, num_rows, dim = kv.shape
+    flat_indices = torch.arange(num_rows, device=kv.device, dtype=torch.int32) + torch.arange(
+        total_q, device=kv.device, dtype=torch.int32
+    ).unsqueeze(1) * num_rows
+    return prefill_attn_varlen_sparse(
+        query,
+        kv.view(total_q * num_rows, 1, dim),
+        flat_indices,
+        softmax_scale,
+        attn_sink=attn_sink,
+        index_length=lengths,
+    )

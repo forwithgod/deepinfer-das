@@ -10,6 +10,7 @@ from collections.abc import Callable
 import torch
 from torch import nn
 
+from deepinfer import PLATFORM
 from deepinfer.model_executor.layers.layernorm import RMSNorm
 from deepinfer.model_executor.layers.rotary_embedding import RotaryEmbedding, get_rope
 from deepinfer.model_executor.models.v4_modules.norm import DropoutAddRMSNorm
@@ -111,7 +112,8 @@ def convert_rmsnorm(norm_module: DropoutAddRMSNorm, use_fp8: bool = False) -> RM
         hidden_size=norm_module.hidden_size,
         eps=norm_module.eps,
         weight=norm_module.get_weight() if norm_module.use_weight else None,
-        use_fp8=use_fp8,
+        # HCU linears quantize per token themselves; a fused MXFP8 norm output has no consumer there.
+        use_fp8=use_fp8 and not PLATFORM.is_hcu,
         out_scale=norm_module.out_scale,
     )
 

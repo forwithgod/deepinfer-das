@@ -44,7 +44,8 @@ def convert_kv_index_ref(
     block_tables: torch.Tensor,
 ) -> torch.Tensor:
     b, s, k = topk_idxs.shape
-    logical_block = torch.div(topk_idxs, block_size, rounding_mode="floor")
+    # Masked positions may hold -1 or stale indices; clamp them to a real block before the gather.
+    logical_block = torch.div(topk_idxs, block_size, rounding_mode="floor").clamp(0, block_tables.shape[1] - 1)
     physical_block = block_tables.gather(1, logical_block.reshape(b, s * k).long()).reshape_as(topk_idxs)
     physical_idx = physical_block * block_size + topk_idxs % block_size
     valid = torch.arange(k, device=topk_idxs.device).view(1, 1, k) < context_lens.unsqueeze(-1)

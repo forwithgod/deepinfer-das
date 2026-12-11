@@ -6,8 +6,10 @@ import torch
 
 from deepinfer import PLATFORM
 from deepinfer.model_executor.layers.tilelang_ops import ops
+from deepinfer.model_executor.layers.tilelang_ops.common import use_ref_on_hcu
 
 
+@use_ref_on_hcu
 def random_sampling(
     probs: torch.Tensor,
     seq_seeds: torch.Tensor,
@@ -205,14 +207,24 @@ def _gof_distributions(v: int, g: torch.Generator) -> dict[str, torch.Tensor]:
     return {k: (p / p.sum()).to(torch.float32) for k, p in d.items()}
 
 
+# A draw this wide fails to launch on HCU ("invalid configuration argument" somewhere under 2**23 rows), so draw in
+# chunks there. Every row's stream comes from its own seed, so the chunks draw exactly what one call would have.
+_MAX_DRAW_ROWS = 4 * 1024 * 1024
+
+
 def _draw_counts(p: torch.Tensor, batch: int, rounds: int) -> torch.Tensor:
-    probs = p.unsqueeze(0).repeat(batch, 1).contiguous()
-    pos = _pos(batch)
+    chunk = min(batch, _MAX_DRAW_ROWS) if PLATFORM.is_hcu else batch
+    probs = p.unsqueeze(0).repeat(chunk, 1).contiguous()
+    pos = _pos(chunk)
     counts = torch.zeros(p.numel(), dtype=torch.int64, device="cuda")
-    ones = torch.ones(batch, dtype=torch.int64, device="cuda")
+    ones = torch.ones(chunk, dtype=torch.int64, device="cuda")
     for r in range(rounds):
-        samples = random_sampling(probs, _seeds(batch, 10_000 + r * batch), pos, is_nextn_predict=False)
-        counts.scatter_add_(0, samples, ones)
+        for offset in range(0, batch, chunk):
+            rows = min(chunk, batch - offset)
+            samples = random_sampling(
+                probs[:rows], _seeds(rows, 10_000 + r * batch + offset), pos[:rows], is_nextn_predict=False
+            )
+            counts.scatter_add_(0, samples, ones[:rows])
     return counts
 
 

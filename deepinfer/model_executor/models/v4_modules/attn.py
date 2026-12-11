@@ -11,7 +11,7 @@ from collections.abc import Callable
 import deep_gemm
 import tile_kernels
 import torch
-from flash_mla import fused_norm_rope_attn_rope_cast
+from deepinfer.model_executor.layers.attention_backend import fused_norm_rope_attn_rope_cast
 from torch import nn
 
 from deepinfer import PLATFORM, AttrDict, envs
@@ -89,6 +89,7 @@ class V4AttentionBase(nn.Module):
             ((not envs.DEEPINFER_BATCH_INVARIANT and cfg.engine_type == EngineType.PROMPT) or self.is_sparse or not self.has_packed_kv)
             and self.num_heads in (64, 128)
             and PLATFORM.is_gpu
+            and not PLATFORM.is_hcu
         )
         self.use_swa = self.layer_cfg.get("use_swa", True)
         assert self.use_swa or self.has_packed_kv, "use_swa=False requires packed KV attention"
@@ -120,6 +121,13 @@ class V4AttentionBase(nn.Module):
         sf[:q_b_rows].copy_(sf_permuted)
 
     def _init_wv_o_proj(self, attn_module: nn.Module, cfg: AttrDict) -> None:
+        if attn_module.Wv.weight.dtype == torch.bfloat16:
+            # Per-channel FP8 checkpoints keep the grouped wo_a projection in BF16.
+            self.wv_weight = nn.Parameter(attn_module.Wv.weight.view(self.n_wv_group, self.o_head_dim, self.wv_group_dim), requires_grad=False)
+            self.einsum_out_clamp_value = getattr(attn_module, "einsum_out_clamp_value", None)
+            self.use_fp8_einsum_output = False
+            self.out_proj = ReplicatedLinear(self.n_wv_group * self.o_head_dim, cfg.hidden_size, weight=attn_module.out_proj.weight)
+            return
         gran = get_fp8_casting_granularity()
         wv_weight = attn_module.Wv.weight.view(self.n_wv_group, self.o_head_dim, self.wv_group_dim)
         wv_sf = attn_module.Wv.weight.sf.view(self.n_wv_group, self.o_head_dim // gran, self.wv_group_dim // gran)
@@ -191,6 +199,13 @@ class V4AttentionBase(nn.Module):
     def _wv_and_o_proj(self, context: torch.Tensor | tuple[torch.Tensor, torch.Tensor], positions: torch.Tensor) -> torch.Tensor:
         if not self.use_fused_norm_rope_attn_rope_cast:
             self.rotary_emb(positions, context[..., -self.qk_rope_head_dim :], conjugate=True)
+        if self.wv_weight.dtype == torch.bfloat16:
+            # wv[b, h, d] = sum_r context[b, h, r] * wv_weight[h, d, r], one BF16 batched GEMM over the groups.
+            grouped = context.reshape(context.shape[0], self.n_wv_group, self.wv_group_dim).transpose(0, 1)
+            wv = torch.bmm(grouped, self.wv_weight.transpose(1, 2)).transpose(0, 1)
+            if self.einsum_out_clamp_value is not None:
+                wv = wv.clamp(min=-self.einsum_out_clamp_value, max=self.einsum_out_clamp_value)
+            return self.out_proj(wv.flatten(1, 2).contiguous())
         if isinstance(context, tuple):
             context_fp8, context_sf = context
             gran = 32

@@ -8,13 +8,14 @@ import torch
 
 from deepinfer import PLATFORM
 from deepinfer.model_executor.layers.tilelang_ops import ops
-from deepinfer.model_executor.layers.tilelang_ops.common import DRAFT_PROB_PENALTY
+from deepinfer.model_executor.layers.tilelang_ops.common import DRAFT_PROB_PENALTY, use_ref_on_hcu
 from deepinfer.model_executor.layers.tilelang_ops.random_sampling import _hash_to_uniform, i64, random_sampling, random_sampling_ref
 from deepinfer.model_executor.sampling_inputs import LogitsTransformInputs, SamplingKernelInputs
 
 _MTP_SEED_OFFSET = 1000000007
 
 
+@use_ref_on_hcu
 def fused_sample(
     logits: torch.Tensor,
     sampling_inputs: LogitsTransformInputs | SamplingKernelInputs,
@@ -118,6 +119,9 @@ def fused_sample(
     return logprobs, candidate_token_ids, accept_result_verify, draft_selected_logprobs, accept_probs
 
 
+_TOP_P_TOP_K_REF_ROWS = 1024
+
+
 def apply_top_p_top_k_ref(
     logits: torch.Tensor,
     top_p: torch.Tensor,
@@ -134,9 +138,16 @@ def apply_top_p_top_k_ref(
     Returns:
         None. The filtered result is written back to logits.
     """
+    # Rows are independent; bound the full-vocabulary sort temporaries (prompt logprobs pass thousands of rows).
+    if logits.shape[0] > _TOP_P_TOP_K_REF_ROWS:
+        for start in range(0, logits.shape[0], _TOP_P_TOP_K_REF_ROWS):
+            rows = slice(start, start + _TOP_P_TOP_K_REF_ROWS)
+            apply_top_p_top_k_ref(logits[rows], top_p[rows], top_k[rows])
+        return
     probs = torch.softmax(logits, dim=-1)
     sorted_probs, sorted_indices = torch.sort(probs, dim=-1, descending=True, stable=True)
-    sorted_remove = sorted_probs.cumsum(dim=-1) - sorted_probs > top_p.unsqueeze(1)
+    # top_p >= 1 disables the cut: FP32 cumsum rounding would otherwise push the tail past 1 and prune it.
+    sorted_remove = (sorted_probs.cumsum(dim=-1) - sorted_probs > top_p.unsqueeze(1)) & (top_p < 1).unsqueeze(1)
     remove = torch.zeros_like(sorted_remove)
     remove.scatter_(dim=1, index=sorted_indices, src=sorted_remove)
     logits.masked_fill_(remove, float("-inf"))
