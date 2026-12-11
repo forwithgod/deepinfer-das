@@ -22,13 +22,20 @@ from collections.abc import Collection
 
 
 def resolve_hf_name(name: str, available: Collection[str]) -> str:
-    """Resolve the optional model. namespace consistently in indexes and shards."""
-    if name in available:
-        return name
-    plain = name.removeprefix("model.")
-    alternate = plain if name != plain else f"model.{plain}"
-    if alternate in available:
-        return alternate
+    """Resolve the optional model. namespace consistently in indexes and shards.
+
+    A weight's `X.scale` also resolves to `X.weight_scale_inv`, the per-channel FP8 checkpoints' name for the same tensor.
+    """
+    candidates = [name]
+    if name.endswith(".scale"):
+        candidates.append(f"{name.removesuffix('.scale')}.weight_scale_inv")
+    for candidate in candidates:
+        if candidate in available:
+            return candidate
+        plain = candidate.removeprefix("model.")
+        alternate = plain if candidate != plain else f"model.{plain}"
+        if alternate in available:
+            return alternate
     raise KeyError(f"HF tensor {name!r} is missing (with or without model. prefix)")
 
 

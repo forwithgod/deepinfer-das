@@ -124,10 +124,14 @@ class Engram(nn.Module):
             source_embedding=engram_module.embedding,
         )
 
+        kv_weight = engram_module.fused_kv_projection.weight
+        if PLATFORM.is_hcu and kv_weight.element_size() == 1:
+            # HCU fetches BF16 embeddings (their FP8 rows have per-32 scales), so run this projection in BF16 too.
+            kv_weight = nn.Parameter((kv_weight.float() * kv_weight.sf).to(torch.bfloat16), requires_grad=False)
         self.fused_kv_projection = ReplicatedLinear(
-            engram_module.fused_kv_projection.weight.shape[1],
+            kv_weight.shape[1],
             engram_module.n_embed * (engram_module.hc_mult + 1),
-            weight=engram_module.fused_kv_projection.weight,
+            weight=kv_weight,
         )
 
         # weight_hidden / weight_embed stay constant during inference, so fuse them once up front
@@ -206,14 +210,22 @@ class EngramRuntime:
         if self._buffer is None:
             self._buffer = self.allocate(embeddings)
         weights = [cuda_view_for_write(embedding.weight) for embedding in embeddings]
-        sfs = [embedding.gather_sf() for embedding in embeddings] if embeddings[0].sf is not None else None
+        if embeddings[0].sf is None:
+            sfs = None
+        elif PLATFORM.is_hcu:
+            # The HCU buffer dequantizes on the owning rank, so it only needs this rank's FP32 scales.
+            sfs = [embedding.sf for embedding in embeddings]
+        else:
+            sfs = [embedding.gather_sf() for embedding in embeddings]
         self._buffer.write(weights, sfs=sfs)
         for embedding in embeddings:
             embedding.release_storage()
 
-    def fetch(self, hashes: torch.Tensor) -> dict[int, Callable]:
+    def fetch(self, hashes: torch.Tensor, num_padded_tokens: int | None = None) -> dict[int, Callable]:
+        """num_padded_tokens: a token count every engram rank pads to this step (HCU decode), so no rank has to ask."""
         hooks = self._buffer.fetch(
             hashes,
             use_tma_aligned_col_major_sf=True,
+            **({"num_padded_tokens": num_padded_tokens} if num_padded_tokens is not None else {}),
         )
         return {layer.layer_id: hook for layer, hook in zip(self._layers, hooks, strict=True)}

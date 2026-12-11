@@ -151,7 +151,7 @@ class envs:
 
     # -- Model Loading --
     DEEPINFER_ENGRAM_PAD_TOKEN = EnvVar.int(default=2)
-    DEEPINFER_ENGRAM_FORCE_GPU_STORAGE = EnvVar(lambda v: _bool(v) or envs.DEEPINFER_ACCELERATOR == "ascend")
+    DEEPINFER_ENGRAM_FORCE_GPU_STORAGE = EnvVar(lambda v: _bool(v) or envs.DEEPINFER_ACCELERATOR in ("ascend", "hcu"))
 
     # -- Sampling --
     DEEPINFER_SAMPLER_FORCE_TOPK = EnvVar.int()
@@ -208,6 +208,8 @@ class envs:
     DEEPINFER_ENABLE_MEMORY_TRACING = EnvVar.bool()
     DEEPINFER_PROFILE_HTTP_ENABLE = EnvVar.bool()
     DEEPINFER_PROFILE_HTTP_PORT_BASE = EnvVar.int(default=6070)
+    DEEPINFER_PROFILE_WITH_STACK = EnvVar.bool()
+    "profiling HTTP 接口采集时记录 Python 调用栈（trace 更大，用于定位同步和小 kernel 的来源）"
     DEEPINFER_TORCH_PROFILER_DIR = EnvVar.str(default="/tmp")
 
     # -- Multi-Modal --

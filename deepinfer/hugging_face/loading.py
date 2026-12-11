@@ -33,6 +33,8 @@ def prepare_hf_coverage(gpt_cfg: Any, *, hf_dir: Path) -> HFCoverage:
     """
     index_path = hf_dir / INDEX_FILE
     index: dict[str, str] = json.loads(index_path.read_text())["weight_map"]
+    # Per-channel FP8 checkpoints name scales `X.weight_scale_inv`; index them under the canonical `X.scale`.
+    index = {(f"{name.removesuffix('.weight_scale_inv')}.scale" if name.endswith(".weight_scale_inv") else name): shard for name, shard in index.items()}
     missing_shards = sorted(shard for shard in set(index.values()) if not (hf_dir / shard).is_file())
     if missing_shards:
         raise FileNotFoundError(f"HF checkpoint {hf_dir} is missing shards: {missing_shards}")
@@ -55,7 +57,14 @@ def prepare_hf_coverage(gpt_cfg: Any, *, hf_dir: Path) -> HFCoverage:
                     available.add(name)
         except Exception as exc:
             raise ValueError(f"HF shard is unreadable: {path}") from exc
-    if missing := sorted(set(index) - available):
+    missing = sorted(set(index) - available)
+    # Some exported indexes still list scales of weights that were kept in BF16 (e.g. wo_a); those scales are not needed.
+    stale_scales = {name for name in missing if name.endswith(".scale") and f"{name.removesuffix('.scale')}.weight" in available}
+    if stale_scales:
+        logger.warning(f"Ignoring {len(stale_scales)} HF index scale entries without tensors, e.g. {sorted(stale_scales)[:3]}")
+        index = {name: shard for name, shard in index.items() if name not in stale_scales}
+        missing = [name for name in missing if name not in stale_scales]
+    if missing:
         raise ValueError(f"Tensors referenced by the HF index are not present in any shard: {missing[:10]} ({len(missing)} in total)")
 
     coverage = build_coverage(index, gpt_cfg=gpt_cfg)

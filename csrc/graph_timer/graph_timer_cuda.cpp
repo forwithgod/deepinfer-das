@@ -6,6 +6,13 @@
 
 #include <c10/cuda/CUDAException.h>
 
+#if defined(USE_ROCM)
+// hipify has no mapping for the event-record-with-flags API.
+#define cudaEventRecordExternal hipEventRecordExternal
+#define cudaEventRecordDefault hipEventRecordDefault
+#define cudaEventRecordWithFlags hipEventRecordWithFlags
+#endif
+
 namespace deepinfer::graph_timer {
 
 EventHandle::EventHandle() {

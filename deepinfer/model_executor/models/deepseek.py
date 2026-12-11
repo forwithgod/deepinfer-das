@@ -8,7 +8,7 @@ import tile_kernels
 import torch
 from torch import nn
 
-from deepinfer import AttrDict, envs
+from deepinfer import PLATFORM, AttrDict, envs
 from deepinfer.engine.engine_type import EngineType
 from deepinfer.logger import init_logger
 from deepinfer.model_executor import eplb
@@ -185,7 +185,9 @@ class DeepseekModel(nn.Module):
                 getattr(input_metadata, "images_seq_mask", None),
             )
 
-            ngram_embed_hooks = self.engram_runtime.fetch(hashes)
+            # HCU decode pads every rank to the decoding budget: a fixed shape that needs no agreement and fits a CUDA graph.
+            num_padded_tokens = self.cfg.max_num_decoding_tokens if PLATFORM.is_hcu and not input_metadata.is_prompt else None
+            ngram_embed_hooks = self.engram_runtime.fetch(hashes, num_padded_tokens)
 
         for i in range(self.num_layers):
             if input_metadata.is_prompt and i == self.yoco_boundary_layer_idx:
@@ -323,6 +325,8 @@ class DeepseekForCausalLM(nn.Module):
     @staticmethod
     def _init_eplb(moes: list[DeepseekMoE], cfg: AttrDict) -> None:
         def expert_comm_weights(mlp: DeepseekMoE) -> list[torch.Tensor]:
+            if mlp.hcu_moe is not None:
+                return mlp.hcu_moe.comm_weights()
             weights = [mlp.gate_up_proj_weight, mlp.down_proj_weight]
             if weights[0].element_size() == 1:
                 weights += [w.sf.mT for w in weights]  # sf 存储时被 .mT 过，通信前转回

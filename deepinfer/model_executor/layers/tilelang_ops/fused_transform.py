@@ -28,7 +28,8 @@ from deepinfer.model_executor.layers.tilelang_ops.cache_common import (
     split_kv_cache,
 )
 from deepinfer.model_executor.layers.tilelang_ops.norm import norm
-from deepinfer.model_executor.layers.tilelang_ops.store_kv_cache import _guarded_store_cache, store_kv_cache_ref
+from deepinfer.model_executor.layers.tilelang_ops.store_kv_cache import _guarded_store_cache, store_kv_cache, store_kv_cache_ref
+from deepinfer.model_executor.layers.tilelang_ops.common import use_ref_on_hcu
 
 _L2_CACHE_SIZE = 126 * 1024 * 1024
 
@@ -186,6 +187,7 @@ def _alloc_quant(
     return out, sf, sf_kernel
 
 
+@use_ref_on_hcu
 def fused_norm_rope_hadamard_cast_store_kvcache(
     x: torch.Tensor,
     norm_args: NormArgs | None = None,
@@ -508,7 +510,8 @@ def fused_norm_rope_hadamard_cast_store_kvcache_ref(
 
     if cache_out is not None:
         assert num_heads == 1
-        store_kv_cache_ref(
+        # On HCU this reference stands in for the fused kernel; let the store take its native kernel there.
+        (store_kv_cache if PLATFORM.is_hcu else store_kv_cache_ref)(
             work_3d,
             cache_out.kv_cache,
             cache_out.slot_mapping,

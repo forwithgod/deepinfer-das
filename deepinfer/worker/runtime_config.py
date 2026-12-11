@@ -61,7 +61,7 @@ def configure_worker_kernels() -> None:
     if PLATFORM.is_npu:
         # TODO(NPU): 待完整支持 batch invariant 后移除
         assert not envs.DEEPINFER_BATCH_INVARIANT
-    if PLATFORM.is_gpu:
+    if PLATFORM.is_gpu and not PLATFORM.is_hcu:
         deep_gemm.set_pdl(True)
         tile_kernels.set_pdl(True)
     if envs.DEEPINFER_BATCH_INVARIANT or PLATFORM.is_npu:  # TODO(NPU): 防止 CI 数值不稳定

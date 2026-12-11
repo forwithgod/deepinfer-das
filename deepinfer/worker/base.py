@@ -18,7 +18,7 @@ import numpy as np
 import torch
 import torch.distributed as dist
 
-from deepinfer import envs
+from deepinfer import PLATFORM, envs
 from deepinfer._C.engine import clone_and_zero_states_and_blocks, set_engram_lookup_table
 from deepinfer.config import CacheConfig, ModelConfig, ParallelConfig, SchedulerConfig
 from deepinfer.engine.engine_type import EngineType
@@ -174,7 +174,9 @@ class WorkerBase:
     def _init_torch(self) -> None:
         torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = False
         torch.backends.cuda.matmul.allow_bf16_reduced_precision_reduction = False
-        torch._C._accelerator_setAllocatorSettings("expandable_segments:True")
+        # On HIP every allocation fails with out-of-memory once expandable segments are on.
+        if not PLATFORM.is_hcu:
+            torch._C._accelerator_setAllocatorSettings("expandable_segments:True")
         torch.set_num_threads(8)
         torch.set_num_interop_threads(8)
         torch.compiler.config.force_cudagraph_gc = False

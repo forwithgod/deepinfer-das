@@ -58,6 +58,15 @@ def store_kv_cache(
     kv = _flatten_kv(kv, n, layout)
     if n == 0:
         return
+    if PLATFORM.is_hcu:
+        if layout.quantized_dtype == "e4m3" and layout.bf16_elements == 0 and layout.sf_format in ("ue8m0", "fp32"):
+            from deepinfer.hcu_ops.kv_store import store_e4m3
+
+            block_size, cache = split_kv_cache(kv_cache, layout)
+            store_e4m3(kv, cache.quantized_data, cache.sf_data, slot_mapping, block_size, layout.elements_per_sf)
+        else:
+            store_kv_cache_ref(kv, kv_cache, slot_mapping, layout=layout)
+        return
     if PLATFORM.is_npu:
         cache = kv_cache.view(*kv_cache.shape[:2], layout.num_elements) if layout.quantized_dtype is None else kv_cache[:, :, 0, :]
         ops.store_kv_cache_tl(layout, kv_cache.shape[1])(kv, cache, slot_mapping)

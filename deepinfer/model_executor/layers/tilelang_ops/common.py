@@ -51,3 +51,44 @@ def customized_finfo_amax(exp_bits: int, man_bits: int) -> tuple[float, int, int
 # sample
 DRAFT_POS_HASH_MUL = 10000019
 DRAFT_PROB_PENALTY = 5e-5  # 防止 reject sampling 采不出东西
+
+
+def use_ref_on_hcu(fn):
+    """Run ``<fn>_ref`` (the PyTorch reference next to it, same signature) instead of the TileLang kernel on HCU.
+
+    For kernels the HCU TileLang backend cannot compile yet; correctness first, each can move to a native kernel later.
+    """
+    import functools
+    import sys
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        from deepinfer import PLATFORM
+
+        if PLATFORM.is_hcu:
+            return getattr(sys.modules[fn.__module__], f"{fn.__name__}_ref")(*args, **kwargs)
+        return fn(*args, **kwargs)
+
+    return wrapper
+
+
+def get_tilelang_target() -> str:
+    """TileLang's `auto` target resolves to its HCU backend; explicit 'hip'/'rocm' targets lack tl.copy lowering."""
+    import torch
+
+    return "cuda" if torch.version.hip is None else "auto"
+
+
+def hcu_pass_configs(pass_configs: dict) -> dict:
+    """Disable vectorization on HCU, for kernels its code generator cannot vectorize.
+
+    With the TileKernels low-precision codegen patch most kernels vectorize fine; the ones still listed here hit a
+    bit_cast between an int and a wider thread_buffer (`sizeof(int) == sizeof(tl::thread_buffer<signed char, 8>)`).
+    """
+    import tilelang
+    import torch
+
+    if torch.version.hip is None:
+        return pass_configs
+    return {**pass_configs, tilelang.PassConfigKey.TIR_DISABLE_VECTORIZE: True}
+

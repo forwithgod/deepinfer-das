@@ -182,7 +182,8 @@ class DeepseekMoE(nn.Module):
         assert self.mma_type in ("fp8xfp4", "fp8xfp8", "bf16xbf16")
 
         self.use_mega_moe = (
-            (PLATFORM.is_gpu or self.mma_type == "fp8xfp4")
+            not PLATFORM.is_hcu
+            and (PLATFORM.is_gpu or self.mma_type == "fp8xfp4")
             and self.mma_type in ("fp8xfp4", "fp8xfp8", "bf16xbf16")
             and PG.is_within_nvl_domain(PG.expert_parallel_group())
         )
@@ -204,7 +205,28 @@ class DeepseekMoE(nn.Module):
             f"{self.num_physical_experts=} {self.ep_size=} {self.num_routed_experts=} {self.num_topk=}"
         )
 
-        if self.use_fp4_weight:
+        self.hcu_moe = None
+        if PLATFORM.is_hcu:
+            from deepinfer.hcu_ops.moe import EPMoE
+
+            # Per-channel FP8 experts arrive as (local experts, out, in) with (local experts, out) scales.
+            linear1, linear2 = moe_module.linear1.weight, moe_module.linear2.weight
+            assert self.mma_type == "fp8xfp8" and getattr(linear1, "channel_fp8", False), f"{self.mma_type=}"
+            assert linear1.shape[0] == self.num_local_physical_experts, f"{linear1.shape=}"
+            self.hcu_moe = EPMoE(
+                self.ep_group,
+                self.num_physical_experts,
+                linear1.data,
+                linear1.sf,
+                linear2.data,
+                linear2.sf,
+                clamp_value=moe_module.swiglu_clamp_value,
+                max_ll_tokens_per_rank=self.max_num_decoding_tokens,
+                num_topk=self.num_topk,
+                max_tokens_per_rank=self.max_num_tokens,
+            )
+            self.gate_up_proj_weight = self.down_proj_weight = None
+        elif self.use_fp4_weight:
             # HF loading fills packed FP4 directly; dummy materialization converts it beforehand.
             self.gate_up_proj_weight = reconstruct_param(moe_module.linear1.weight)
             self.down_proj_weight = reconstruct_param(moe_module.linear2.weight)
@@ -225,7 +247,7 @@ class DeepseekMoE(nn.Module):
             use_fp32_output=True,
             weight=moe_module.gate.Wgate.weight,
         )
-        self.use_mega_gate = PLATFORM.is_gpu
+        self.use_mega_gate = PLATFORM.is_gpu and not PLATFORM.is_hcu
 
         bias = getattr(moe_module.gate, "e_score_correction_bias", None)
         self.e_score_correction_bias = reconstruct_param(bias) if bias is not None else None
@@ -301,6 +323,8 @@ class DeepseekMoE(nn.Module):
         return kwargs
 
     def allocate_userbuffer(self) -> None:
+        if self.hcu_moe is not None:
+            return  # the HCU EP buffer is created with the experts
         if self.use_mega_moe:
             self.sym_buffer = userbuffer.allocate_sym_buffer(
                 self.ep_group,
@@ -518,11 +542,16 @@ class DeepseekMoE(nn.Module):
         if not self.has_shared:
             return None
         hidden_states = self.shared_gate_up_proj(hidden_states)
-        down_in_hidden = swiglu_forward_and_per_token_cast(
-            hidden_states,
-            **_get_swiglu_kwargs(self.use_fp8_act),
-            clamp_value=self.swiglu_clamp_value,
-        )
+        if PLATFORM.is_hcu:
+            from deepinfer.hcu_ops.moe import swiglu_per_token_cast
+
+            down_in_hidden = swiglu_per_token_cast(hidden_states, clamp_value=self.swiglu_clamp_value)
+        else:
+            down_in_hidden = swiglu_forward_and_per_token_cast(
+                hidden_states,
+                **_get_swiglu_kwargs(self.use_fp8_act),
+                clamp_value=self.swiglu_clamp_value,
+            )
         return self.shared_down_proj(down_in_hidden, out_acc=out_acc)
 
     def mega_moe_forward(
@@ -572,6 +601,11 @@ class DeepseekMoE(nn.Module):
             return self.mega_moe_forward(hidden_states, hidden_states_bf16, input_metadata)
 
         topk_idx, topk_weights = self.gate_forward(hidden_states_bf16, input_metadata)
+
+        if self.hcu_moe is not None:
+            # Decode steps of all EP ranks agree on is_prompt and stay within the decoding token budget.
+            routed = self.hcu_moe(hidden_states_bf16, topk_idx, topk_weights, low_latency=not input_metadata.is_prompt)
+            return self.shared_forward(hidden_states_bf16, out_acc=routed) if self.has_shared else routed
 
         try:
             # Dispatch

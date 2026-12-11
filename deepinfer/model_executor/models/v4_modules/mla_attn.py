@@ -225,7 +225,8 @@ class LoraRopeCompressFlashMHAAutoRecomp(nn.Module):
         mid_dim = self.n_wv_group * self.o_head_dim
 
         wv_in_features = (self.kv_lora_rank + self.rope_head_dim) * (self.n_head // self.n_wv_group)
-        self.Wv = ReplicatedLinear(wv_in_features, mid_dim, bias=False, use_fp8_gemm=True)
+        # Per-channel FP8 checkpoints keep the grouped wo_a projection in BF16.
+        self.Wv = ReplicatedLinear(wv_in_features, mid_dim, bias=False, use_fp8_gemm=not cfg.get("channel_fp8", False))
         self.Wv.weight.einsum_info = (self.n_wv_group, self.o_head_dim, wv_in_features)
 
         self.kv_lora_norm_out_scale = cfg.kv_lora_norm_out_scale

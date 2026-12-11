@@ -109,6 +109,10 @@ def norm(
         最外层再包 (out, residual_out)，residual_out 为 x + residual 的结果，
         与 x 同 shape/dtype。sf 的 shape/dtype 随布局开关变化，见 _alloc_fp8_sf。
     """
+    if PLATFORM.is_hcu:
+        assert fmt == "" and extra_sf_layout is None and extra_sf_out is None, "HCU norms stay BF16; linears quantize per token"
+        return _norm_hcu(x, weight, residual, eps, out, return_bf16, out_scale)
+
     # ---- 参数一致性 ----
     # Notes: fmt == "" and num_per_channels == 0 is equivalent, content of fmt is not used.
     do_fp8_cast = fmt != ""
@@ -250,6 +254,23 @@ def norm(
     if residual is not None:
         result = (result, residual_out.view(*x_shape_og))
     return result
+
+
+def _norm_hcu(
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    residual: torch.Tensor | None,
+    eps: float,
+    out: torch.Tensor | None,
+    return_bf16: bool,
+    out_scale: float,
+) -> Any:
+    """y = x * rsqrt(E[x^2] + eps) * (weight * out_scale), statistics in FP32, through the HCU Triton kernel."""
+    from deepinfer.hcu_ops.norm import rms_norm
+
+    y, summed = rms_norm(x, weight, residual, eps, out=out, out_scale=out_scale)
+    result = (y, y) if return_bf16 else y
+    return result if residual is None else (result, summed)
 
 
 def norm_ref(

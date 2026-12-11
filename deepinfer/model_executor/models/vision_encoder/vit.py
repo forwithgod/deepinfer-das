@@ -10,13 +10,13 @@ from typing import Any
 import deep_gemm
 import torch
 import torch.nn.functional as F
-from flash_attn.cute.interface import _flash_attn_fwd
 from tile_kernels.quant import swiglu_forward
 from tile_kernels.transform import apply_rotary
 from tile_kernels.utils import dtype_to_str
 from torch import nn
 
 from deep_cluster.hardware import accelerator_kind, is_sm_major_10
+from deepinfer import envs
 from deepinfer.model_executor.layers.tilelang_ops.norm import norm
 from deepinfer.timer import cpu_timer
 
@@ -32,6 +32,35 @@ MLP_RATIO = 2.7
 MULTIPLE_OF = 128
 # rope 表按最大网格边长预生成；一张图的 patch 网格宽高都不会超过它
 MAX_GRID_SIZE = 4096
+
+
+def _varlen_attn(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, cu_seqlens: torch.Tensor, max_seqlen: int) -> torch.Tensor:
+    """Non-causal varlen attention: FlashAttention-4 (cute) on SM100, FlashAttention-2 on HCU."""
+    if envs.DEEPINFER_ACCELERATOR == "hcu":
+        from flash_attn import flash_attn_varlen_func
+
+        return flash_attn_varlen_func(q, k, v, cu_seqlens, cu_seqlens, max_seqlen, max_seqlen, causal=False)
+
+    from flash_attn.cute.interface import _flash_attn_fwd
+
+    # flash-attn 各版本/构建的返回元数不一致（2~3 个或 5 个），此处只取第一个输出
+    out, *_ = _flash_attn_fwd(
+        q,
+        k,
+        v,
+        cu_seqlens_q=cu_seqlens,
+        cu_seqlens_k=cu_seqlens,
+        max_seqlen_q=max_seqlen,
+        max_seqlen_k=max_seqlen,
+        softmax_scale=None,
+        causal=False,
+        window_size_left=-1,
+        window_size_right=-1,
+        num_splits=1,
+        pack_gqa=None,
+        return_lse=False,
+    )
+    return out
 
 
 def _linear(x: torch.Tensor, w: torch.Tensor, bias: torch.Tensor | None) -> torch.Tensor:
@@ -103,23 +132,7 @@ class Attention(nn.Module):
         k = k.view(-1, self.num_heads, self.head_dim)
         v = v.view(-1, self.num_heads, self.head_dim)
         apply_rotary(q, rope, k, interleaved=False)
-        # flash-attn 各版本/构建的返回元数不一致（2~3 个或 5 个），此处只取第一个输出
-        out, *_ = _flash_attn_fwd(
-            q,
-            k,
-            v,
-            cu_seqlens_q=cu_seqlens,
-            cu_seqlens_k=cu_seqlens,
-            max_seqlen_q=max_seqlen,
-            max_seqlen_k=max_seqlen,
-            softmax_scale=None,
-            causal=False,
-            window_size_left=-1,
-            window_size_right=-1,
-            num_splits=1,
-            pack_gqa=None,
-            return_lse=False,
-        )
+        out = _varlen_attn(q, k, v, cu_seqlens, max_seqlen)
         return _linear(out.reshape(x.shape[0], -1), self.proj.weight, self.proj.bias)
 
 

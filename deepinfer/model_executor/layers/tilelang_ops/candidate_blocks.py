@@ -5,10 +5,12 @@ import pytest
 import torch
 
 from deepinfer.model_executor.layers.tilelang_ops import ops
+from deepinfer.model_executor.layers.tilelang_ops.common import use_ref_on_hcu
 
 _TOPK_ROW_ALIGNMENT_BYTES = 1024
 
 
+@use_ref_on_hcu
 def candidate_block_max(
     logits: torch.Tensor,
     valid_lens: torch.Tensor,

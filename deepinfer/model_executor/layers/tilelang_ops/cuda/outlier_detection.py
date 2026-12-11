@@ -3,9 +3,10 @@ from typing import Any
 import tilelang
 import tilelang.language as T
 import torch
+from deepinfer.model_executor.layers.tilelang_ops.common import get_tilelang_target
 
 
-@tilelang.jit(out_idx=None, target="cuda")
+@tilelang.jit(out_idx=None, target=get_tilelang_target())
 def detect_outlier_and_abort_tl(dtype: torch.dtype, max_abs: float) -> Any:
     numel = T.dynamic("numel")
     block_size = 1024

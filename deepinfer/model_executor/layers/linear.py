@@ -66,7 +66,10 @@ class ReplicatedLinear(torch.nn.Module):
         self.weight = reconstruct_param(weight)
         if self.weight.element_size() == 1:
             self.weight.sf = weight.sf
-            if self.weight.sf.dtype != PLATFORM.fp8_sf_type:
+            if PLATFORM.is_hcu:
+                # Per-channel FP8: one FP32 scale per output row, used as stored.
+                assert self.weight.sf.shape == (output_size, 1) and self.weight.sf.dtype == torch.float32, f"{self.weight.sf.shape=}"
+            elif self.weight.sf.dtype != PLATFORM.fp8_sf_type:
                 self.weight.sf = deep_gemm.transform_sf_into_required_layout(
                     self.weight.sf,
                     self.weight.size(0),
@@ -145,6 +148,9 @@ class ReplicatedLinear(torch.nn.Module):
     ) -> torch.Tensor:
         assert bias is None
 
+        if PLATFORM.is_hcu:
+            return self._apply_weight_channel_fp8(x, out_acc)
+
         if isinstance(x, torch.Tensor):
             assert x.dim() == 2, f"{x.shape=}, {x.stride()=}"
             x = tile_kernels.quant.per_token_cast(x, **get_fp8_cast_params())
@@ -163,6 +169,27 @@ class ReplicatedLinear(torch.nn.Module):
         assert self._has_aligned_output_stride(out), f"unaligned output: {out.shape=}, {out.stride()=}, {out.dtype=}"
         assert x[1].dtype == weight[1].dtype == PLATFORM.fp8_sf_type, f"{x[1].dtype=}, {weight[1].dtype=}"
         deep_gemm.fp8_fp4_gemm_nt(x, weight, out, out_acc, recipe=(1, 1, get_fp8_casting_granularity()))
+        return out
+
+    def _apply_weight_channel_fp8(
+        self,
+        x: torch.Tensor | tuple[torch.Tensor, torch.Tensor],
+        out_acc: torch.Tensor | None,
+    ) -> torch.Tensor:
+        """Per-token activation x per-channel weight FP8 GEMM; x may arrive pre-quantized as (E4M3, FP32 per-token sf)."""
+        from deepinfer.hcu_ops import fp8 as hcu_fp8
+
+        if isinstance(x, torch.Tensor):
+            assert x.dim() == 2, f"{x.shape=}, {x.stride()=}"
+            x = hcu_fp8.per_token_cast(x)
+        assert x[1].dtype == torch.float32 and x[1].numel() == x[0].shape[0], f"{x[1].shape=}, {x[1].dtype=}"
+        out_shape = x[0].shape[:-1] + (self.weight.shape[0],)
+        if out_acc is None:
+            out = self._allocate_output(out_shape, torch.bfloat16, x[0].device)
+        else:
+            out = out_acc
+            assert out.shape == out_shape and out.dtype == torch.bfloat16
+        hcu_fp8.fp8_gemm_nt(x, (self.weight, self.weight.sf), self._flatten_output(out), None if out_acc is None else self._flatten_output(out_acc))
         return out
 
     def apply_weight(
