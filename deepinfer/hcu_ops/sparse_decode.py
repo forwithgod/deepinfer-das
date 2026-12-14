@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
 """Sparse MLA decode over paged FP8 KV caches on HCU.
 
 HCU FlashMLA has no decode kernel for DeepInfer's 528-byte V4.1 records (512 E4M3 + 16 UE8M0, one per 32 values), so

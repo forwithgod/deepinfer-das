@@ -1,3 +1,4 @@
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 # SPDX-License-Identifier: Apache-2.0
 # Derived from vLLM; modified by DeepSeek.
 

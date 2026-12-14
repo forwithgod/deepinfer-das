@@ -1,3 +1,5 @@
+// Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+// SPDX-License-Identifier: Apache-2.0
 #pragma once
 
 // std::format needs libstdc++ >= 13; toolchains without it (e.g. DTK on Ubuntu 22.04) fall back to the fmt copy shipped with torch.

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
 """Per-token x per-channel FP8 (w8a8) GEMM on HCU."""
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 """HF V4.1 parameter containers with stable paths for weight mapping.
 
 LLM parameters are built on meta; vision constructs its RoPE tables on device.

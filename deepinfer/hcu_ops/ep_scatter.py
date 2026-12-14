@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
 """sglang-style expert scatter + gather for the HCU MoE.
 
 Scatter (DeepEP already reported counts aligned to `expert_alignment`):

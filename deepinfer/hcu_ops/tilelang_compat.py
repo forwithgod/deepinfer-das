@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
 """TileLang language features the SM100 kernels use that the HCU TileLang build lacks, as no-ops."""
 
 from __future__ import annotations

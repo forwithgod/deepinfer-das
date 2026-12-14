@@ -1,3 +1,4 @@
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 """Container-to-runtime conversions, plus the timer layer grouping.
 
 `convert_rope` and `convert_rmsnorm` turn the `rope.py` and `norm.py` containers into runtime

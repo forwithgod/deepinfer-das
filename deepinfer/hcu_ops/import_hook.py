@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
 """Redirect imports of SM100-only kernel libraries to their HCU adapters.
 
 Installed from `deepinfer/__init__.py` before any model module is imported, so it must not import torch itself.

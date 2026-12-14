@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
 """Indexer MQA logits on HCU (FP8 Q with per-head FP32 scales, FP8 K with per-token FP32 scales).
 
 logits[m, j] = sum_h relu(q[m, h] . k[t] * q_sf[m, h]) * w[m, h] * k_sf[t], where column j of row m maps to KV token t:

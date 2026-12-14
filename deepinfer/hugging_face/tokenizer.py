@@ -1,3 +1,4 @@
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 """Load the HF tokenizer and apply the release checkpoint's token policy.
 
 `get_hf_tokenizer` resolves the tokenizer class (checkpoint `auto_map`, native `AutoTokenizer`

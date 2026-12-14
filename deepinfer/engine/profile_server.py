@@ -1,3 +1,4 @@
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 """Engine 运行时 profiling 的 HTTP 接口，每个 engine 进程一个。
 
 POST /profile 采 num_steps 个 step 并落盘，阻塞到文件写完才返回路径，所以没有停止

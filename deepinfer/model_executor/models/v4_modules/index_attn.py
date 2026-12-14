@@ -1,3 +1,4 @@
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 """Sparse indexer runtime: score compressed KV per query and select the top-k blocks.
 
 `MQA` computes the `relu(q @ k) * weights` logits that drive sparse attention, and keeps the

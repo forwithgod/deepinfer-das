@@ -1,3 +1,4 @@
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 from dataclasses import dataclass
 from typing import Any
 

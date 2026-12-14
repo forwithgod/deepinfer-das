@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 import flash_mla
 import torch
 from flash_mla import flash_mla_sparse_fwd, flash_mla_with_kvcache

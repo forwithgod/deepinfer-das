@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
 """RMSNorm with optional fused residual add for HCU in Triton (the TileLang norm kernel cannot be lowered there yet)."""
 
 from __future__ import annotations

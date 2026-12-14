@@ -1,3 +1,4 @@
+// Modified by Hygon Information Technology Co., Ltd., 2026.
 #include "graph_timer.hpp"
 
 #include <functional>

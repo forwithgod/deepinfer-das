@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
 """`deep_gemm` API on HCU, built on HCU `deepgemm`, hipBLASLt (through torch) and Triton.
 
 Only the entry points DeepInfer uses on the per-channel FP8 path exist here. Anything else raises when looked up, so an

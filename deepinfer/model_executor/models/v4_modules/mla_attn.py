@@ -1,3 +1,4 @@
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 """Attention parameter containers for MLA + compressed KV + sparse indexer.
 
 Contains four classes:

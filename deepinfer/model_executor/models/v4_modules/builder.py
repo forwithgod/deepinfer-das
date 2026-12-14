@@ -1,3 +1,4 @@
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 """Builder for the V4.1 HF inference parameters."""
 
 from __future__ import annotations

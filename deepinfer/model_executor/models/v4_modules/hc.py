@@ -1,3 +1,4 @@
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 """mHC runtime: mix the `hc_mult`-way residual trunk around every sub-layer, then fold it back.
 
 `HCLayerMixin` runs the pre/post mixing pair around attention and FFN, deferring the post

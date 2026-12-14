@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 """MLA attention runtime: Q/KV projection, KV storage, prefill/decode and DFlash drafts.
 
 `V4AttentionBase` adapts the `mla_attn.py` container and holds the shared projection, norm

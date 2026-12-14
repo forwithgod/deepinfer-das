@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 """MoE runtime: gate, dispatch/combine and the routed, shared and mega-MoE GEMM paths.
 
 `DeepseekMoE` adapts the `moe.py` container into the runtime expert layout and implements

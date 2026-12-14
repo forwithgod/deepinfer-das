@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 """Parse V4.1 HF dimensions, topology and numerical settings into inference config.
 
 Architecture and quantization settings are validated against the runtime's

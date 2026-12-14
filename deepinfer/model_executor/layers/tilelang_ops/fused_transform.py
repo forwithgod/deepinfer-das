@@ -1,3 +1,4 @@
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 import math
 from collections.abc import Callable
 from dataclasses import dataclass, replace

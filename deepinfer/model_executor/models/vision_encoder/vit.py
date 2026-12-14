@@ -1,3 +1,4 @@
+# Modified by Hygon Information Technology Co., Ltd., 2026.
 """deepseek_vit_opt ViT：结构、权重与推理前向。
 
 state_dict 键经 hugging_face/names.py 映射到 HF ckpt 的 vision.*。

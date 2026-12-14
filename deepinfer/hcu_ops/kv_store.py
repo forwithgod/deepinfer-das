@@ -1,3 +1,5 @@
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
 """Quantize-and-store of KV rows into paged E4M3 caches on HCU (the TileLang store kernel cannot be lowered there yet).
 
 Each row is split into groups with one scale each, sf = max(amax, 1e-4) / 448 rounded up to a power of two; the scale is
